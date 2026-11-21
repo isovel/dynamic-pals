@@ -65,6 +65,13 @@ namespace DynPals {
         return -ClearFrom * HalfWidth;
     }
 
+    OrbitPose OrbitView(double CentreX, double CentreY, double CentreZ, double Distance, double YawDegrees, double Side) {
+        const double Radians = YawDegrees * std::numbers::pi / 180.0;
+        const double ForwardX = std::cos(Radians), ForwardY = std::sin(Radians);
+        return {CentreX - ForwardX * Distance - ForwardY * Side, CentreY - ForwardY * Distance + ForwardX * Side, CentreZ,
+                0.0, YawDegrees, 0.0};
+    }
+
     double TurnedRotation(double Degrees, double DeltaUnits) {
         const double Turned = std::fmod(Degrees + DeltaUnits * 0.5, 360.0);
         const double Wrapped = Turned < 0.0 ? Turned + 360.0 : Turned;

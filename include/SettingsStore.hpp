@@ -32,6 +32,11 @@ namespace DynPals {
     // right of ClearFrom (0-1 of its width), at a horizontal field of view of FovDegrees; 0 when either is out of range.
     double CentredSideOffset(double ClearFrom, double Distance, double FovDegrees);
 
+    struct OrbitPose { double X, Y, Z, Pitch, Yaw, Roll; };
+
+    // A level camera Distance behind the centre along YawDegrees, stepped Side along its right vector.
+    OrbitPose OrbitView(double CentreX, double CentreY, double CentreZ, double Distance, double YawDegrees, double Side);
+
     // The most recently modified Prefix*.json among Files, or empty.
     std::wstring NewestWorldSave(const std::vector<SaveCandidate>& Files, std::wstring_view Prefix);
 }

@@ -123,3 +123,22 @@ TEST_CASE("a dragged rotation wraps into one turn")
     CHECK(DynPals::TurnedRotation(90.0, 0.0) == 90.0);
     CHECK(DynPals::TurnedRotation(0.0, -1e-14) < 360.0);
 }
+
+TEST_CASE("an orbit view looks at the pal from its yaw")
+{
+    const auto A = DynPals::OrbitView(0, 0, 50, 100, 0, 0);
+    CHECK(A.X == Catch::Approx(-100));
+    CHECK(A.Y == Catch::Approx(0).margin(1e-9));
+    CHECK(A.Z == 50);
+    CHECK(A.Yaw == 0);
+    const auto B = DynPals::OrbitView(10, 20, 0, 100, 90, 0);
+    CHECK(B.X == Catch::Approx(10).margin(1e-9));
+    CHECK(B.Y == Catch::Approx(-80));
+    CHECK(B.Yaw == 90);
+    const auto C = DynPals::OrbitView(0, 0, 0, 100, 0, -30);
+    CHECK(C.X == Catch::Approx(-100));
+    CHECK(C.Y == Catch::Approx(-30));
+    const auto D = DynPals::OrbitView(0, 0, 0, 100, 90, -30);
+    CHECK(D.X == Catch::Approx(30));
+    CHECK(D.Y == Catch::Approx(-100));
+}
