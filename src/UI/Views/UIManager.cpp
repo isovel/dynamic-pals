@@ -690,6 +690,12 @@ namespace DynPals {
     void UIManager::FillCorner() {
         PalUI::Client::Page Corner = S->Window->Corner();
         auto& Settings = SaveManager::Get().Settings;
+        Built(Corner.AddIconCheck(kHUDIcon, Settings.bHideHUD, [this](bool bOn) {
+            SaveManager::Get().Settings.bHideHUD = bOn;
+            SaveManager::Get().SaveGlobal();
+            SetGameHUDVisible(CurrentPlayerController, !bOn);
+            S->bHUDHidden = bOn;
+        }), "IconCheck").SetTooltip("Hide HUD");
         const PalUI::Client::Row Focus = Built(Corner.AddIconCheck(kFocusIcon, Settings.bFocusPal, [this](bool bOn) {
             SaveManager::Get().Settings.bFocusPal = bOn;
             SaveManager::Get().SaveWorldData();
@@ -707,12 +713,6 @@ namespace DynPals {
         const PalUI::Client::Row Lock = Built(Corner.AddIconCheck(kLockIcon, S->bRotationLocked, [this](bool bOn) { S->bRotationLocked = bOn; }), "IconCheck");
         Lock.SetTooltip("Lock Rotation");
         Lock.SetIconSize(kLockIconSize);
-        Built(Corner.AddIconCheck(kHUDIcon, Settings.bHideHUD, [this](bool bOn) {
-            SaveManager::Get().Settings.bHideHUD = bOn;
-            SaveManager::Get().SaveGlobal();
-            SetGameHUDVisible(CurrentPlayerController, !bOn);
-            S->bHUDHidden = bOn;
-        }), "IconCheck").SetTooltip("Hide HUD");
 
         S->Window->SetScreenDrag([this](double DeltaX) {
             auto& Settings = SaveManager::Get().Settings;
@@ -728,12 +728,19 @@ namespace DynPals {
         });
     }
 
+    // Captured digits are stored as "0".."9"; their FKeys are named "Zero".."Nine".
+    static std::string FKeyName(const std::wstring& Key) {
+        static constexpr const char* Digits[] = {"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"};
+        if (Key.size() == 1 && Key[0] >= L'0' && Key[0] <= L'9') return Digits[Key[0] - L'0'];
+        return Utils::WStringToString(Key);
+    }
+
     // A bind's keys left to right as FKey names; none when unset.
     static std::vector<std::string> KeysOf(const std::wstring& Modifier, const std::wstring& Key) {
         if (Key.empty() || Key == L"None") return {};
         std::vector<std::string> Keys;
-        if (!Modifier.empty() && Modifier != L"None") Keys.push_back(Utils::WStringToString(Modifier));
-        Keys.push_back(Utils::WStringToString(Key));
+        if (!Modifier.empty() && Modifier != L"None") Keys.push_back(FKeyName(Modifier));
+        Keys.push_back(FKeyName(Key));
         return Keys;
     }
 
@@ -1147,6 +1154,7 @@ namespace DynPals {
                     const std::string Label = Utils::WStringToString(L"   " + Line.Label);
                     const PalUI::Client::Row Meter = Built(Log.AddMeter(Label, Line.Chance, Utils::WStringToString(pctBuf)), "Meter");
                     if (Line.bCurrent) Meter.SetSelected(true);
+                    else Meter.SetDimmed(true);
                     continue;
                 }
                 std::wstring Rejected = L"   x  " + Line.Label + (Line.bCurrent ? L"  (current)" : L"");
