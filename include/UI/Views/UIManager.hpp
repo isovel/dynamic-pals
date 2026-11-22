@@ -77,7 +77,6 @@ namespace DynPals {
         void ApplyMorph(const std::wstring& MorphName, double NewValue);
 
         // --- Consolidated Helpers ---
-        RC::Unreal::UObject* GetCameraBoom(RC::Unreal::UObject* Pal);
 
         // --- Debounced Save System ---
         bool bPendingDiskSave = false;
@@ -90,6 +89,14 @@ namespace DynPals {
         void EnablePalCamera();
         void DisablePalCamera();
         void UpdatePalCameraRotation(double Yaw, bool bTeleport = false);
+        void StartCapture();
+        void StopCapture();
+        void AddCaptureBackdrop();
+        void SwapCaptureMaterials(RC::Unreal::UObject* Set);
+        void RestoreCaptureMaterials();
+        void AimMainView(RC::Unreal::UObject* Target);
+        RC::Unreal::UObject* AddLitCapture(RC::Unreal::UObject* Set, RC::Unreal::UObject* Original);
+        void PlaceCapture();
 
         // State Tracking
         bool bHideInvalidSwaps = true;
@@ -112,5 +119,14 @@ namespace DynPals {
         // Camera Members
         RC::Unreal::UObject* OriginalViewTarget = nullptr;
         bool bIsPalCameraActive = false;
+        // The game's pal render widget showing TargetPal alone, its capture component, and the pal it shows.
+        RC::Unreal::UObject* CaptureWidget = nullptr;
+        RC::Unreal::UObject* CaptureComponent = nullptr;
+        RC::Unreal::UObject* CapturedPal = nullptr;
+        RC::Unreal::UObject* CaptureSet = nullptr;
+        std::vector<std::pair<std::int32_t, RC::Unreal::UObject*>> CaptureMaterials;
+        RC::Unreal::UObject* CaptureViewReturn = nullptr;
+        double CaptureDistance = 350.0;
+        double CaptureHeight = 0.0;
     };
 }

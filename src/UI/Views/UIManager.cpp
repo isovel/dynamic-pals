@@ -13,6 +13,7 @@
 #include <PalUI/Client.hpp>
 #include <cmath>
 #include <map>
+#include <cstring>
 #include <algorithm>
 #include <chrono>
 #include <deque>
@@ -91,9 +92,6 @@ namespace DynPals {
     UIManager::UIManager() : S(std::make_unique<State>()) {}
     UIManager::~UIManager() = default;
 
-    // Set to true for smooth camera interpolation; set to false for instant snapping
-    static constexpr bool bEnableCameraSmoothing = false;
-
     // Helper: Strips any 8-character hexadecimal fallback hash like " (41BCA68A)" from labels
     static std::wstring StripFallbackHash(std::wstring str) {
         size_t openPos = 0;
@@ -116,54 +114,6 @@ namespace DynPals {
         return str;
     }
 
-    // Helper: Safely updates USceneComponent rotation using native reflection functions
-    static void SetComponentRotationDirect(RC::Unreal::UObject* Comp, const FRotator_UE5& Rot, bool bWorldSpace, bool bTeleport = false) {
-        if (!Comp || !Utils::IsObjectValid(Comp)) return;
-
-        const wchar_t* FuncName = bWorldSpace ? STR("K2_SetWorldRotation") : STR("K2_SetRelativeRotation");
-        RC::Unreal::UFunction* Func = Comp->GetFunctionByNameInChain(FuncName);
-        if (!Func) return;
-
-        alignas(8) uint8_t Buffer[512] = {0};
-        for (RC::Unreal::FProperty* Prop = (RC::Unreal::FProperty*)Func->GetChildProperties(); Prop; Prop = (RC::Unreal::FProperty*)Utils::GetNextField(Prop)) {
-            Prop->InitializeValue_InContainer(Buffer);
-        }
-
-        RC::Unreal::FProperty* RotProp = Func->GetPropertyByNameInChain(STR("NewRotation"));
-        if (RotProp) {
-            *RotProp->ContainerPtrToValuePtr<FRotator_UE5>(Buffer) = Rot;
-        }
-
-        RC::Unreal::FProperty* TeleportProp = Func->GetPropertyByNameInChain(STR("bTeleport"));
-        if (TeleportProp && TeleportProp->GetClass().GetName() == STR("BoolProperty")) {
-            static_cast<RC::Unreal::FBoolProperty*>(TeleportProp)->SetPropertyValue(TeleportProp->ContainerPtrToValuePtr<void>(Buffer), bTeleport);
-        }
-
-        Utils::SafeProcessEvent(Comp, Func, Buffer);
-
-        for (RC::Unreal::FProperty* Prop = (RC::Unreal::FProperty*)Func->GetChildProperties(); Prop; Prop = (RC::Unreal::FProperty*)Utils::GetNextField(Prop)) {
-            Prop->DestroyValue_InContainer(Buffer);
-        }
-    }
-
-    // --- CONSOLIDATED CAMERA BOOM RESOLVER ---
-    RC::Unreal::UObject* UIManager::GetCameraBoom(RC::Unreal::UObject* Pal) {
-        if (!Pal || !Utils::IsObjectValid(Pal)) return nullptr;
-
-        UObject* CameraBoomObj = nullptr;
-        if (Utils::GetPropertyValue<UObject*>(Pal, STR("CameraBoom"), CameraBoomObj, true) && CameraBoomObj) {
-            return CameraBoomObj;
-        }
-
-        UClass* SpringArmClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.SpringArmComponent"));
-        if (SpringArmClass) {
-            struct { UClass* ComponentClass; UObject* ReturnValue; } GetCompParams{SpringArmClass, nullptr};
-            Utils::CallFunction(Pal, STR("GetComponentByClass"), &GetCompParams, true);
-            return GetCompParams.ReturnValue;
-        }
-        return nullptr;
-    }
-
     // --- CONSOLIDATED SCROLL OFFSET CACHER ---
 
     // --- DEBOUNCED DISK SAVE METHODS ---
@@ -179,156 +129,329 @@ namespace DynPals {
         }
     }
 
-    // Struct to remember vanilla camera settings when closing the menu
-    struct FCachedCameraState {
-        float WalkArmLength = 300.0f;
-        float TargetArmLength = 300.0f;
-        FVector WalkOffset{ 0.0, 0.0, 0.0 };
-        FVector SocketOffset{ 0.0, 0.0, 0.0 };
-        FVector TargetOffset{ 0.0, 0.0, 0.0 };
-        bool bCollisionTest = true;
-        float ProbeSize = 12.0f;
-        bool bValid = false;
-    };
-    static FCachedCameraState GCachedCamState;
+    // Calls Function on Object with a frame whose parameters Fill writes through At(Name).
+    template <typename FillFn, typename ReadFn>
+    static bool CallNamed(UObject* Object, const wchar_t* Function, FillFn&& Fill, ReadFn&& Read);
+
+    template <typename FillFn>
+    static bool CallNamed(UObject* Object, const wchar_t* Function, FillFn&& Fill) {
+        return CallNamed(Object, Function, std::forward<FillFn>(Fill), [](const auto&) {});
+    }
+
+    // As above; Read sees the frame after the call, before its values are destroyed.
+    template <typename FillFn, typename ReadFn>
+    static bool CallNamed(UObject* Object, const wchar_t* Function, FillFn&& Fill, ReadFn&& Read) {
+        if (!Object || !Utils::IsObjectValid(Object)) return false;
+        UFunction* Func = Object->GetFunctionByNameInChain(Function);
+        if (!Func) return false;
+        std::vector<std::uint64_t> Frame((Func->GetPropertiesSize() + 7) / 8 + 1, 0);
+        auto* Buffer = reinterpret_cast<std::uint8_t*>(Frame.data());
+        for (FProperty* Prop = (FProperty*)Func->GetChildProperties(); Prop; Prop = (FProperty*)Utils::GetNextField(Prop)) {
+            Prop->InitializeValue_InContainer(Buffer);
+        }
+        const auto At = [&](const wchar_t* Name) -> std::uint8_t* {
+            FProperty* Prop = Func->GetPropertyByNameInChain(Name);
+            return Prop ? Prop->ContainerPtrToValuePtr<std::uint8_t>(Buffer) : nullptr;
+        };
+        Fill(At);
+        Utils::SafeProcessEvent(Object, Func, Buffer);
+        Read(At);
+        for (FProperty* Prop = (FProperty*)Func->GetChildProperties(); Prop; Prop = (FProperty*)Utils::GetNextField(Prop)) {
+            Prop->DestroyValue_InContainer(Buffer);
+        }
+        return true;
+    }
+
+    static constexpr const wchar_t* kInframeRenderClass =
+        STR("/Game/Pal/Blueprint/UI/SceneCaptureWidget/WBP_PalMonsterInframeRender.WBP_PalMonsterInframeRender_C");
+    // ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList.
+    static constexpr std::uint8_t kShowOnlyList = 2;
+    static constexpr std::uint8_t kFinalColour = 2;
+    // On the player screen, under the game's UI root that holds PalUI's windows.
+    static constexpr std::int32_t kCaptureZOrder = -1'000'000;
 
     void UIManager::EnablePalCamera() {
         if (!CurrentPlayerController || !TargetPal || bIsPalCameraActive) return;
-
-        if (OriginalViewTarget && !Utils::IsObjectValid(OriginalViewTarget)) {
-            OriginalViewTarget = nullptr;
-        }
-
-        // 1. Force-Activate FollowCamera
-        UObject* FollowCameraObj = nullptr;
-        if (!Utils::GetPropertyValue<UObject*>(TargetPal, STR("FollowCamera"), FollowCameraObj, true) || !FollowCameraObj) {
-            UClass* CameraClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.CameraComponent"));
-            if (CameraClass) {
-                struct { UClass* ComponentClass; UObject* ReturnValue; } GetCompParams{CameraClass, nullptr};
-                Utils::CallFunction(TargetPal, STR("GetComponentByClass"), &GetCompParams, true);
-                FollowCameraObj = GetCompParams.ReturnValue;
-            }
-        }
-
-        if (FollowCameraObj) {
-            Utils::SetPropertyValue<bool>(FollowCameraObj, STR("bIsActive"), true);
-            struct { bool bReset; } ActParams{ false };
-            Utils::CallFunction(FollowCameraObj, STR("Activate"), &ActParams, true);
-        }
-
-        // 2. Configure CameraBoom
-        UObject* CameraBoomObj = GetCameraBoom(TargetPal);
-        if (CameraBoomObj) {
-            // A. Cache existing values so we can restore them cleanly on close
-            Utils::GetPropertyValue<float>(CameraBoomObj, STR("WalkCameraArmLength"), GCachedCamState.WalkArmLength);
-            Utils::GetPropertyValue<float>(CameraBoomObj, STR("TargetArmLength"), GCachedCamState.TargetArmLength);
-            Utils::GetPropertyValue<FVector>(CameraBoomObj, STR("WalkCameraOffset"), GCachedCamState.WalkOffset);
-            Utils::GetPropertyValue<FVector>(CameraBoomObj, STR("SocketOffset"), GCachedCamState.SocketOffset);
-            Utils::GetPropertyValue<FVector>(CameraBoomObj, STR("TargetOffset"), GCachedCamState.TargetOffset);
-            Utils::GetPropertyValue<bool>(CameraBoomObj, STR("bDoCollisionTest"), GCachedCamState.bCollisionTest);
-            Utils::GetPropertyValue<float>(CameraBoomObj, STR("ProbeSize"), GCachedCamState.ProbeSize);
-            GCachedCamState.bValid = true;
-
-            // B. Calculate optimal camera distance based on physical Pal dimensions
-            struct { bool bOnlyCollidingComponents; uint8_t Pad[7]; FVector_UE5 Origin; FVector_UE5 BoxExtent; } BoundsParams{true, {0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
-            Utils::CallFunction(TargetPal, STR("GetActorBounds"), &BoundsParams, true);
-            
-            double maxExtent = std::max({ BoundsParams.BoxExtent.X, BoundsParams.BoxExtent.Y, BoundsParams.BoxExtent.Z });
-            float optimalDistance = static_cast<float>(std::clamp(maxExtent * 2.8, 350.0, 3500.0));
-
-            // C. Disable all collision checks
-            Utils::SetPropertyValue<bool>(CameraBoomObj, STR("bDoCollisionTest"), false);
-            Utils::SetPropertyValue<float>(CameraBoomObj, STR("ProbeSize"), 0.0f);
-
-            // D. Zero out shoulder offsets; beside the Inspector the camera steps left so the pal sits mid-way right of it
-            FVector ZeroVec{ 0.0, 0.0, 0.0 };
-            float Fov = 90.0f;
-            if (FollowCameraObj) Utils::GetPropertyValue<float>(FollowCameraObj, STR("FieldOfView"), Fov);
-            const double Side = CentredSideOffset(InspectorRightEdge(CurrentPlayerController), optimalDistance, Fov);
-            FVector SideVec{ 0.0, Side, 0.0 };
-            Utils::SetPropertyValue<FVector>(CameraBoomObj, STR("WalkCameraOffset"), ZeroVec);
-            Utils::SetPropertyValue<FVector>(CameraBoomObj, STR("SocketOffset"), SideVec);
-            Utils::SetPropertyValue<FVector>(CameraBoomObj, STR("TargetOffset"), ZeroVec);
-
-            // E. Override BOTH arm lengths so PalShooterSpringArmComponent's tick doesn't pull it in
-            Utils::SetPropertyValue<float>(CameraBoomObj, STR("WalkCameraArmLength"), optimalDistance);
-            Utils::SetPropertyValue<float>(CameraBoomObj, STR("TargetArmLength"), optimalDistance);
-
-            Utils::SetPropertyValue<bool>(CameraBoomObj, STR("bUsePawnControlRotation"), false);
-            Utils::SetPropertyValue<bool>(CameraBoomObj, STR("bEnableCameraLag"), bEnableCameraSmoothing);
-            Utils::SetPropertyValue<bool>(CameraBoomObj, STR("bEnableCameraRotationLag"), bEnableCameraSmoothing);
-
-            UpdatePalCameraRotation(SaveManager::Get().Settings.CameraRotation, true);
-        }
-
-        // 3. Blend view target
-        UFunction* SetViewTargetFunc = CurrentPlayerController->GetFunctionByNameInChain(STR("SetViewTargetWithBlend"));
-        if (SetViewTargetFunc) {
-            alignas(8) uint8_t SetViewParams[128] = {0};
-            FProperty* TargetProp = SetViewTargetFunc->GetPropertyByNameInChain(STR("NewViewTarget"));
-            if (TargetProp) *TargetProp->ContainerPtrToValuePtr<UObject*>(SetViewParams) = TargetPal;
-            Utils::SafeProcessEvent(CurrentPlayerController, SetViewTargetFunc, SetViewParams);
-            bIsPalCameraActive = true;
-        }
+        StartCapture();
+        bIsPalCameraActive = CaptureWidget != nullptr;
     }
 
     void UIManager::DisablePalCamera() {
-        if (!bIsPalCameraActive || !CurrentPlayerController) return;
-
-        if (OriginalViewTarget && !Utils::IsObjectValid(OriginalViewTarget)) {
-            OriginalViewTarget = nullptr;
-        }
-
-        // Restore CameraBoom settings back to vanilla defaults
-        UObject* CameraBoomObj = GetCameraBoom(TargetPal);
-        if (CameraBoomObj && GCachedCamState.bValid) {
-            Utils::SetPropertyValue<float>(CameraBoomObj, STR("WalkCameraArmLength"), GCachedCamState.WalkArmLength);
-            Utils::SetPropertyValue<float>(CameraBoomObj, STR("TargetArmLength"), GCachedCamState.TargetArmLength);
-            Utils::SetPropertyValue<FVector>(CameraBoomObj, STR("WalkCameraOffset"), GCachedCamState.WalkOffset);
-            Utils::SetPropertyValue<FVector>(CameraBoomObj, STR("SocketOffset"), GCachedCamState.SocketOffset);
-            Utils::SetPropertyValue<FVector>(CameraBoomObj, STR("TargetOffset"), GCachedCamState.TargetOffset);
-            Utils::SetPropertyValue<bool>(CameraBoomObj, STR("bDoCollisionTest"), GCachedCamState.bCollisionTest);
-            Utils::SetPropertyValue<float>(CameraBoomObj, STR("ProbeSize"), GCachedCamState.ProbeSize);
-
-            UFunction* SetAbsFunc = CameraBoomObj->GetFunctionByNameInChain(STR("SetAbsolute"));
-            if (SetAbsFunc) {
-                struct { bool bNewAbsoluteLocation; bool bNewAbsoluteRotation; bool bNewAbsoluteScale; } AbsParams{ false, false, false };
-                Utils::SafeProcessEvent(CameraBoomObj, SetAbsFunc, &AbsParams);
-            }
-            Utils::SetPropertyValue<bool>(CameraBoomObj, STR("bInheritYaw"), true);
-            GCachedCamState.bValid = false;
-        }
-
-        UFunction* SetViewTargetFunc = CurrentPlayerController->GetFunctionByNameInChain(STR("SetViewTargetWithBlend"));
-        if (SetViewTargetFunc) {
-            alignas(8) uint8_t Params[128] = {0};
-            FProperty* TargetProp = SetViewTargetFunc->GetPropertyByNameInChain(STR("NewViewTarget"));
-            if (TargetProp) {
-                *TargetProp->ContainerPtrToValuePtr<UObject*>(Params) = OriginalViewTarget ? OriginalViewTarget : CurrentPlayerController;
-            }
-            Utils::SafeProcessEvent(CurrentPlayerController, SetViewTargetFunc, Params);
-        }
-
+        StopCapture();
         bIsPalCameraActive = false;
     }
 
-    void UIManager::UpdatePalCameraRotation(double Yaw, bool bTeleport) {
-        UObject* CameraBoomObj = GetCameraBoom(TargetPal);
-        if (CameraBoomObj && Utils::IsObjectValid(CameraBoomObj)) {
-            bool bRelative = SaveManager::Get().Settings.bRelativeCamera;
+    void UIManager::UpdatePalCameraRotation(double, bool) {}
 
-            Utils::SetPropertyValue<bool>(CameraBoomObj, STR("bInheritYaw"), bRelative);
+    void UIManager::StartCapture() {
+        if (CaptureWidget || !TargetPal || !CurrentPlayerController) return;
 
-            UFunction* SetAbsFunc = CameraBoomObj->GetFunctionByNameInChain(STR("SetAbsolute"));
-            if (SetAbsFunc) {
-                struct { bool bNewAbsoluteLocation; bool bNewAbsoluteRotation; bool bNewAbsoluteScale; } AbsParams{ false, !bRelative, false };
-                Utils::SafeProcessEvent(CameraBoomObj, SetAbsFunc, &AbsParams);
-            }
-
-            bool bEffectiveTeleport = bTeleport || !bEnableCameraSmoothing;
-            FRotator_UE5 NewRot{ 0.0, Yaw, 0.0 };
-            SetComponentRotationDirect(CameraBoomObj, NewRot, !bRelative, bEffectiveTeleport);
+        auto* Class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, kInframeRenderClass);
+        if (!Class) Class = static_cast<UClass*>(Utils::LoadAssetSafely(kInframeRenderClass));
+        if (!Class) {
+            DP_LOG(Warning, "[Capture] {} did not load", kInframeRenderClass);
+            return;
         }
+        struct { UObject* WorldContextObject; UClass* WidgetType; UObject* OwningPlayer; UObject* ReturnValue; } Made{
+            CurrentPlayerController, Class, CurrentPlayerController, nullptr};
+        Utils::CallFunction(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary")),
+                            STR("Create"), &Made, true);
+        if (!Made.ReturnValue) {
+            DP_LOG(Warning, "[Capture] the pal render widget could not be made");
+            return;
+        }
+        CaptureWidget = Made.ReturnValue;
+
+        UObject* Layout = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetLayoutLibrary"));
+        struct { UObject* WorldContextObject; double X; double Y; } Size{CurrentPlayerController, 0.0, 0.0};
+        Utils::CallFunction(Layout, STR("GetViewportSize"), &Size, true);
+        struct { std::int32_t X; std::int32_t Y; } Pixels{static_cast<std::int32_t>(Size.X), static_cast<std::int32_t>(Size.Y)};
+        Utils::CallFunction(CaptureWidget, STR("Initialize_FreeSize"), &Pixels, true);
+        struct { std::int32_t ZOrder; bool ReturnValue; } Order{kCaptureZOrder, false};
+        Utils::CallFunction(CaptureWidget, STR("AddToPlayerScreen"), &Order, true);
+        if (!Order.ReturnValue) DP_LOG(Warning, "[Capture] the player screen refused the pal render widget");
+
+        UObject* Set = nullptr;
+        Utils::GetPropertyValue<UObject*>(CaptureWidget, STR("CaptureCamera"), Set, true);
+        UObject* Original = nullptr;
+        if (Set) Utils::GetPropertyValue<UObject*>(Set, STR("SceneCaptureComponent2D"), Original, true);
+        CaptureComponent = AddLitCapture(Set, Original);
+        if (!CaptureComponent) {
+            DP_LOG(Warning, "[Capture] the pal render widget has no capture component");
+            StopCapture();
+            return;
+        }
+        Utils::CallFunction(CaptureComponent, STR("ClearShowOnlyComponents"), nullptr, true);
+        struct { UObject* InActor; bool bIncludeFromChildActors; } Only{TargetPal, true};
+        Utils::CallFunction(CaptureComponent, STR("ShowOnlyActorComponents"), &Only, true);
+        // The capture set's studio walls, as a dark backdrop for glowing effects.
+        for (const wchar_t* Wall : {STR("Cube"), STR("Cube1"), STR("Cube2"), STR("Cube3"), STR("Cube4"), STR("Cube5")}) {
+            UObject* Piece = nullptr;
+            Utils::GetPropertyValue<UObject*>(Set, Wall, Piece, true);
+            if (!Piece) continue;
+            struct { UObject* InComponent; } Add{Piece};
+            Utils::CallFunction(CaptureComponent, STR("ShowOnlyComponent"), &Add, true);
+        }
+        Utils::SetPropertyValue<std::uint8_t>(CaptureComponent, STR("PrimitiveRenderMode"), kShowOnlyList, true);
+        // Keeps temporal history, which dithered fur and wing materials need.
+        Utils::SetPropertyValue<bool>(CaptureComponent, STR("bAlwaysPersistRenderingState"), true, true);
+        // SCS_FinalColorLDR: tonemapped and exposed as the main view, translucency included.
+        Utils::SetPropertyValue<std::uint8_t>(CaptureComponent, STR("CaptureSource"), kFinalColour, true);
+
+        UObject* CameraManager = nullptr;
+        Utils::GetPropertyValue<UObject*>(CurrentPlayerController, STR("PlayerCameraManager"), CameraManager, true);
+        float Fov = 90.0f;
+        if (CameraManager) Utils::CallFunction(CameraManager, STR("GetFOVAngle"), &Fov, true);
+        Utils::SetPropertyValue<float>(CaptureComponent, STR("FOVAngle"), Fov, true);
+
+        AddCaptureBackdrop();
+        // Framed once from the opening pose; idle animations would shake a framing re-read each tick.
+        struct { bool bOnlyCollidingComponents; uint8_t Pad[7]; FVector_UE5 Origin; FVector_UE5 BoxExtent; } Bounds{true, {0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+        Utils::CallFunction(TargetPal, STR("GetActorBounds"), &Bounds, true);
+        FVector_UE5 At{0.0, 0.0, 0.0};
+        Utils::CallFunction(TargetPal, STR("K2_GetActorLocation"), &At, true);
+        const double MaxExtent = std::max({Bounds.BoxExtent.X, Bounds.BoxExtent.Y, Bounds.BoxExtent.Z});
+        CaptureDistance = std::clamp(MaxExtent * 2.8, 350.0, 3500.0);
+        CaptureHeight = Bounds.Origin.Z - At.Z;
+
+        CapturedPal = TargetPal;
+        CaptureSet = Set;
+        PlaceCapture();
+        // Effects such as wing blades face the main view; aim it along the capture, hidden behind the image.
+        struct { UObject* ReturnValue; } Viewing{nullptr};
+        Utils::CallFunction(CurrentPlayerController, STR("GetViewTarget"), &Viewing, true);
+        CaptureViewReturn = Viewing.ReturnValue;
+        AimMainView(CaptureSet);
+        SwapCaptureMaterials(Set);
+        DP_LOG(Normal, "[Capture] showing {} at {}x{}, fov {:.1f}", TargetPal->GetName(), Pixels.X, Pixels.Y, Fov);
+    }
+
+    // Show flags apply only as a capture component registers, and the capture set's own turns off
+    // post processing and most lighting. A twin with those back on takes over its render target.
+    UObject* UIManager::AddLitCapture(UObject* Set, UObject* Original) {
+        auto* Class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.SceneCaptureComponent2D"));
+        if (!Set || !Original || !Class) return Original;
+
+        // FTransform: rotation quat, translation, scale, each four doubles.
+        const double Identity[12]{0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0};
+        UObject* Twin = nullptr;
+        CallNamed(Set, STR("AddComponentByClass"), [&](const auto& At) {
+            if (auto* Into = At(STR("Class"))) *reinterpret_cast<UClass**>(Into) = Class;
+            if (auto* Into = At(STR("RelativeTransform"))) std::memcpy(Into, Identity, sizeof(Identity));
+            if (auto* Into = At(STR("bDeferredFinishing"))) *Into = 1;
+        }, [&](const auto& At) {
+            if (auto* From = At(STR("ReturnValue"))) Twin = *reinterpret_cast<UObject**>(From);
+        });
+        if (!Twin) {
+            DP_LOG(Warning, "[Capture] no lit capture component; keeping the capture set's");
+            return Original;
+        }
+
+        struct FlagSetting { FString Name; bool bEnabled; };
+        if (FProperty* Prop = Utils::GetProperty(Original, STR("ShowFlagSettings"), true)) {
+            Prop->CopyCompleteValue_InContainer(Twin, Original);
+            static constexpr std::wstring_view kLit[] = {
+                L"SkyLighting", L"AmbientOcclusion", L"DynamicShadows", L"AmbientCubemap", L"ScreenSpaceReflections",
+                L"ReflectionEnvironment", L"DistanceFieldAO", L"PostProcessing", L"ToneCurve", L"Bloom", L"LocalExposure"};
+            for (FlagSetting& Each : *Prop->ContainerPtrToValuePtr<TArray<FlagSetting>>(Twin)) {
+                const std::wstring_view Name{*Each.Name};
+                if (std::ranges::find(kLit, Name) != std::end(kLit)) Each.bEnabled = true;
+            }
+        }
+        Utils::SetPropertyValue<bool>(Twin, STR("bCaptureEveryFrame"), false, true);
+        Utils::SetPropertyValue<bool>(Twin, STR("bCaptureOnMovement"), false, true);
+
+        CallNamed(Set, STR("FinishAddComponent"), [&](const auto& At) {
+            if (auto* Into = At(STR("Component"))) *reinterpret_cast<UObject**>(Into) = Twin;
+            if (auto* Into = At(STR("RelativeTransform"))) std::memcpy(Into, Identity, sizeof(Identity));
+        });
+
+        UObject* Target = nullptr;
+        Utils::GetPropertyValue<UObject*>(Original, STR("TextureTarget"), Target, true);
+        Utils::SetPropertyValue<UObject*>(Twin, STR("TextureTarget"), Target, true);
+        Utils::SetPropertyValue<UObject*>(Original, STR("TextureTarget"), nullptr, true);
+        return Twin;
+    }
+
+    // An opaque dark image under Image_Captured, so the world stays hidden where the capture drew nothing.
+    void UIManager::AddCaptureBackdrop() {
+        UObject* Captured = nullptr;
+        UObject* Tree = nullptr;
+        Utils::GetPropertyValue<UObject*>(CaptureWidget, STR("Image_Captured"), Captured, true);
+        Utils::GetPropertyValue<UObject*>(CaptureWidget, STR("WidgetTree"), Tree, true);
+        struct { UObject* ReturnValue; } Parent{nullptr};
+        if (Captured) Utils::CallFunction(Captured, STR("GetParent"), &Parent, true);
+        auto* ImageClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.Image"));
+        if (!Parent.ReturnValue || !Tree || !ImageClass) {
+            DP_LOG(Warning, "[Capture] no panel holds Image_Captured");
+            return;
+        }
+        const auto PanelClass = Parent.ReturnValue->GetClassPrivate()->GetName();
+        if (PanelClass != STR("CanvasPanel")) {
+            DP_LOG(Warning, "[Capture] Image_Captured sits in a {}; no backdrop", PanelClass);
+            return;
+        }
+        FStaticConstructObjectParameters Made{ImageClass, Tree};
+        UObject* Backdrop = UObjectGlobals::StaticConstructObject(Made);
+        if (!Backdrop) return;
+        struct { float R, G, B, A; } Colour{0.015f, 0.017f, 0.022f, 1.0f};
+        Utils::CallFunction(Backdrop, STR("SetColorAndOpacity"), &Colour, true);
+        struct { UObject* Content; UObject* ReturnValue; } Added{Backdrop, nullptr};
+        Utils::CallFunction(Parent.ReturnValue, STR("AddChild"), &Added, true);
+        if (!Added.ReturnValue) return;
+        struct { double MinX, MinY, MaxX, MaxY; } Anchors{0.0, 0.0, 1.0, 1.0};
+        Utils::CallFunction(Added.ReturnValue, STR("SetAnchors"), &Anchors, true);
+        struct { float Left, Top, Right, Bottom; } Offsets{0.0f, 0.0f, 0.0f, 0.0f};
+        Utils::CallFunction(Added.ReturnValue, STR("SetOffsets"), &Offsets, true);
+        struct { std::int32_t InZOrder; } Under{-1};
+        Utils::CallFunction(Added.ReturnValue, STR("SetZOrder"), &Under, true);
+    }
+
+    void UIManager::AimMainView(UObject* Target) {
+        if (!CurrentPlayerController || !Utils::IsObjectValid(CurrentPlayerController) || !Target) return;
+        CallNamed(CurrentPlayerController, STR("SetViewTargetWithBlend"), [&](const auto& At) {
+            if (auto* Into = At(STR("NewViewTarget"))) *reinterpret_cast<UObject**>(Into) = Target;
+        });
+    }
+
+    // The viewer swaps some world materials for capture-ready ones; do the same on the live pal while it is captured.
+    void UIManager::SwapCaptureMaterials(UObject* Set) {
+        using Overrides = TMap<UObject*, UObject*>;
+        FProperty* Prop = Set ? Utils::GetProperty(Set, STR("OverrideMaterialMap"), true) : nullptr;
+        UObject* Mesh = nullptr;
+        Utils::GetPropertyValue<UObject*>(TargetPal, STR("Mesh"), Mesh, true);
+        if (!Prop || !Mesh) return;
+        Overrides& Map = *Prop->ContainerPtrToValuePtr<Overrides>(Set);
+        std::int32_t Count = 0;
+        Utils::CallFunction(Mesh, STR("GetNumMaterials"), &Count, true);
+        for (std::int32_t Slot = 0; Slot < Count; ++Slot) {
+            struct { std::int32_t ElementIndex; UObject* ReturnValue; } Got{Slot, nullptr};
+            Utils::CallFunction(Mesh, STR("GetMaterial"), &Got, true);
+            UObject* Override = nullptr;
+            for (UObject* Each = Got.ReturnValue; Each && !Override; ) {
+                for (auto& Pair : Map) {
+                    if (Pair.Key == Each) Override = Pair.Value;
+                }
+                UObject* Parent = nullptr;
+                if (!Utils::GetPropertyValue<UObject*>(Each, STR("Parent"), Parent, true) || Parent == Each) break;
+                Each = Parent;
+            }
+            if (!Override) continue;
+            DP_LOG(Normal, "[Capture] slot {} uses {}", Slot, Override->GetName());
+            CallNamed(Mesh, STR("CreateDynamicMaterialInstance"), [&](const auto& At) {
+                if (auto* Into = At(STR("ElementIndex"))) *reinterpret_cast<std::int32_t*>(Into) = Slot;
+                if (auto* Into = At(STR("SourceMaterial"))) *reinterpret_cast<UObject**>(Into) = Override;
+            }, [&](const auto& At) {
+                UObject* Made = nullptr;
+                if (auto* From = At(STR("ReturnValue"))) Made = *reinterpret_cast<UObject**>(From);
+                if (!Made) return;
+                struct { UObject* Source; bool bQuickParametersOnly; } Copy{Got.ReturnValue, false};
+                Utils::CallFunction(Made, STR("K2_CopyMaterialInstanceParameters"), &Copy, true);
+            });
+            CaptureMaterials.emplace_back(Slot, Got.ReturnValue);
+        }
+    }
+
+    void UIManager::RestoreCaptureMaterials() {
+        UObject* Mesh = nullptr;
+        if (CapturedPal && Utils::IsObjectValid(CapturedPal)) Utils::GetPropertyValue<UObject*>(CapturedPal, STR("Mesh"), Mesh, true);
+        for (const auto& [Slot, Material] : CaptureMaterials) {
+            if (!Mesh || !Material || !Utils::IsObjectValid(Material)) continue;
+            struct { std::int32_t ElementIndex; UObject* Material; } Put{Slot, Material};
+            Utils::CallFunction(Mesh, STR("SetMaterial"), &Put, true);
+        }
+        CaptureMaterials.clear();
+    }
+
+    void UIManager::StopCapture() {
+        RestoreCaptureMaterials();
+        if (CaptureSet) {
+            UObject* Back = CaptureViewReturn && Utils::IsObjectValid(CaptureViewReturn) ? CaptureViewReturn : CurrentPlayerController;
+            AimMainView(Back);
+        }
+        CaptureSet = nullptr;
+        CaptureViewReturn = nullptr;
+        if (CaptureWidget && Utils::IsObjectValid(CaptureWidget)) {
+            Utils::CallFunction(CaptureWidget, STR("Finalize"), nullptr, true);
+            Utils::CallFunction(CaptureWidget, STR("RemoveFromParent"), nullptr, true);
+        }
+        CaptureWidget = nullptr;
+        CaptureComponent = nullptr;
+        CapturedPal = nullptr;
+    }
+
+    void UIManager::PlaceCapture() {
+        if (!CaptureComponent || !Utils::IsObjectValid(CaptureComponent) || !TargetPal) return;
+
+        FVector_UE5 At{0.0, 0.0, 0.0};
+        Utils::CallFunction(TargetPal, STR("K2_GetActorLocation"), &At, true);
+        const double Distance = CaptureDistance;
+        float Fov = 90.0f;
+        Utils::GetPropertyValue<float>(CaptureComponent, STR("FOVAngle"), Fov, true);
+        const double Side = CentredSideOffset(InspectorRightEdge(CurrentPlayerController), Distance, Fov);
+        const auto& Settings = SaveManager::Get().Settings;
+        double Yaw = Settings.CameraRotation;
+        if (Settings.bRelativeCamera) {
+            FRotator_UE5 Facing{0.0, 0.0, 0.0};
+            Utils::CallFunction(TargetPal, STR("K2_GetActorRotation"), &Facing, true);
+            Yaw += Facing.Yaw;
+        }
+        const OrbitPose Pose = OrbitView(At.X, At.Y, At.Z + CaptureHeight, Distance, Yaw, Side);
+
+        // The capture set's studio lights ride on its actor; bring them along to light the pal.
+        struct { UObject* ReturnValue; } Owner{nullptr};
+        Utils::CallFunction(CaptureComponent, STR("GetOwner"), &Owner, true);
+        CallNamed(Owner.ReturnValue, STR("K2_SetActorLocationAndRotation"), [&](const auto& At) {
+            if (auto* Into = At(STR("NewLocation"))) *reinterpret_cast<FVector_UE5*>(Into) = {Pose.X, Pose.Y, Pose.Z};
+            if (auto* Into = At(STR("NewRotation"))) *reinterpret_cast<FRotator_UE5*>(Into) = {Pose.Pitch, Pose.Yaw, Pose.Roll};
+            if (auto* Into = At(STR("bTeleport"))) *Into = 1;
+        });
+        CallNamed(CaptureComponent, STR("K2_SetWorldLocationAndRotation"), [&](const auto& At) {
+            if (auto* Into = At(STR("NewLocation"))) *reinterpret_cast<FVector_UE5*>(Into) = {Pose.X, Pose.Y, Pose.Z};
+            if (auto* Into = At(STR("NewRotation"))) *reinterpret_cast<FRotator_UE5*>(Into) = {Pose.Pitch, Pose.Yaw, Pose.Roll};
+            if (auto* Into = At(STR("bTeleport"))) *Into = 1;
+        });
+        Utils::CallFunction(CaptureComponent, STR("CaptureScene"), nullptr, true);
     }
 
     void UIManager::UpdateTarget() {
@@ -1155,6 +1278,14 @@ namespace DynPals {
         if (S->bCloseRequested || !TargetPal || !Utils::IsObjectValid(TargetPal)) {
             Close();
             return;
+        }
+
+        if (CaptureWidget) {
+            if (CapturedPal != TargetPal) {
+                StopCapture();
+                StartCapture();
+            }
+            PlaceCapture();
         }
 
         // 1. Tick the standalone InputManager if in capture mode
