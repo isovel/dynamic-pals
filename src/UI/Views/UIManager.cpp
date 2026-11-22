@@ -904,7 +904,6 @@ namespace DynPals {
             newDropdownOptions.push_back(L"[ " + packName + L" ]");
             newDropdownConfigIndices.push_back(-1); 
 
-            std::map<std::wstring, int> prefixCounts;
             std::vector<FParsedDropdownItem> parsedItems;
             parsedItems.reserve(evals.size());
 
@@ -948,8 +947,6 @@ namespace DynPals {
                     if (start < clean.length()) item.Tokens.push_back(clean.substr(start));
 
                     item.CleanLabel = clean;
-                    if (item.Tokens.size() >= 3) prefixCounts[item.Tokens[0] + L"_" + item.Tokens[1]]++;
-                    if (item.Tokens.size() >= 2) prefixCounts[item.Tokens[0]]++;
                 }
 
                 parsedItems.push_back(std::move(item));
@@ -960,24 +957,7 @@ namespace DynPals {
                 std::wstring display = item.CleanLabel;
 
                 if (!item.Tokens.empty()) {
-                    std::wstring bestPrefix = L"";
-                    int prefixTokens = 0;
-                    if (item.Tokens.size() >= 3 && prefixCounts[item.Tokens[0] + L"_" + item.Tokens[1]] >= 2) {
-                        bestPrefix = item.Tokens[0] + L"_" + item.Tokens[1];
-                        prefixTokens = 2;
-                    } else if (item.Tokens.size() >= 2 && prefixCounts[item.Tokens[0]] >= 2) {
-                        bestPrefix = item.Tokens[0];
-                        prefixTokens = 1;
-                    }
-
-                    if (!bestPrefix.empty()) {
-                        display = L"";
-                        for (size_t i = prefixTokens; i < item.Tokens.size(); ++i) {
-                            display += item.Tokens[i] + (i < item.Tokens.size() - 1 ? L" " : L"");
-                        }
-                    } else {
-                        std::replace(display.begin(), display.end(), L'_', L' ');
-                    }
+                    std::replace(display.begin(), display.end(), L'_', L' ');
 
                     // CamelCase spacing
                     std::wstring splitDisplay = L"";
