@@ -1260,9 +1260,11 @@ namespace DynPals {
                     else Meter.SetDimmed(true);
                     continue;
                 }
-                std::wstring Rejected = L"   x  " + Line.Label + (Line.bCurrent ? L"  (current)" : L"");
-                if (!Line.Reason.empty()) Rejected += L"  -  " + Line.Reason;
-                Built(Log.AddLabel(Utils::WStringToString(Rejected)), "Label").SetDimmed(true);
+                // A rejected swap reads as an empty meter; its reason sits in the tooltip.
+                const PalUI::Client::Row Rejected = Built(Log.AddMeter(Utils::WStringToString(L"   " + Line.Label), 0.0, "0%"), "Meter");
+                if (Line.bCurrent) Rejected.SetSelected(true);
+                else Rejected.SetWarning(true);
+                if (!Line.Reason.empty()) Rejected.SetTooltip(Utils::WStringToString(Line.Reason));
             }
         }
     }
