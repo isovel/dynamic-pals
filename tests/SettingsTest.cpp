@@ -142,3 +142,12 @@ TEST_CASE("an orbit view looks at the pal from its yaw")
     CHECK(D.X == Catch::Approx(30));
     CHECK(D.Y == Catch::Approx(-100));
 }
+
+TEST_CASE("the pal cam backdrop is on by default and read from the global settings")
+{
+    CHECK(DynPalsSettings{}.bCameraBackdrop);
+    DynPalsSettings Read;
+    PalCfg::CollectingSink Sink;
+    PalCfg::LoadFromText(kFields, R"({"CameraBackdrop": false})", Read, Sink);
+    CHECK_FALSE(Read.bCameraBackdrop);
+}

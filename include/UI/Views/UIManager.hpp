@@ -5,6 +5,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <optional>
 #include <Unreal/UObjectGlobals.hpp>
 
 namespace PalUI::Client { class Connection; class Row; class Page; }
@@ -92,10 +93,12 @@ namespace DynPals {
         void StartCapture();
         void StopCapture();
         void AddCaptureBackdrop();
+        void SetUpStudioLights(RC::Unreal::UObject* Set);
+        void PlaceStudioLights(double X, double Y, double Z, double YawDegrees);
         void SwapCaptureMaterials(RC::Unreal::UObject* Set);
         void RestoreCaptureMaterials();
         void AimMainView(RC::Unreal::UObject* Target);
-        RC::Unreal::UObject* AddLitCapture(RC::Unreal::UObject* Set, RC::Unreal::UObject* Original);
+        void SetCaptureCVars(bool bOn);
         void PlaceCapture();
 
         // State Tracking
@@ -124,7 +127,14 @@ namespace DynPals {
         RC::Unreal::UObject* CaptureComponent = nullptr;
         RC::Unreal::UObject* CapturedPal = nullptr;
         RC::Unreal::UObject* CaptureSet = nullptr;
+        // A studio light and its offset from the pal's centre in the camera's frame: back toward the camera, right, up.
+        struct StudioLight { RC::Unreal::UObject* Light; double Back, Right, Up; };
+        std::vector<StudioLight> StudioLights;
+        RC::Unreal::UObject* RotateEntry = nullptr;
+        std::vector<std::uint8_t> RotateBrush;
+        std::vector<std::pair<std::wstring, float>> SavedCVars;
         std::vector<std::pair<std::int32_t, RC::Unreal::UObject*>> CaptureMaterials;
+        std::vector<std::pair<RC::Unreal::UObject*, std::uint8_t>> CaptureChannels;
         RC::Unreal::UObject* CaptureViewReturn = nullptr;
         double CaptureDistance = 350.0;
         double CaptureHeight = 0.0;

@@ -11,8 +11,12 @@
 #include "DataTypes.hpp"
 #include "SettingsStore.hpp"
 #include <PalUI/Client.hpp>
+#include <Unreal/Engine/UDataTable.hpp>
+#include <Unreal/CoreUObject/UObject/UnrealType.hpp>
 #include <cmath>
+#include <numbers>
 #include <map>
+#include <format>
 #include <cstring>
 #include <algorithm>
 #include <chrono>
@@ -166,9 +170,43 @@ namespace DynPals {
         STR("/Game/Pal/Blueprint/UI/SceneCaptureWidget/WBP_PalMonsterInframeRender.WBP_PalMonsterInframeRender_C");
     // ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList.
     static constexpr std::uint8_t kShowOnlyList = 2;
-    static constexpr std::uint8_t kFinalColour = 2;
+    static constexpr std::uint8_t kSceneColour = 0;
+    static constexpr float kHiddenViewPercent = 10.0f;
+    // The capture's share of the viewport's pixels on each axis; the image stretches back to full screen.
+    static constexpr double kCaptureScale = 2.0 / 3.0;
     // On the player screen, under the game's UI root that holds PalUI's windows.
     static constexpr std::int32_t kCaptureZOrder = -1'000'000;
+    // The studio lights' distance from the pal's centre, as a share of the camera's.
+    static constexpr double kStudioReach = 0.9;
+    static constexpr float kBackdropOpacity = 0.85f;
+    static constexpr float kBackdropBlur = 12.0f;
+    // A studio light's reach in the viewer when its layout cannot be read.
+    static constexpr double kStudioDesignedReach = 150.0;
+
+    static constexpr const wchar_t* kRotateAction = STR("DynPals_Rotate");
+
+    // A bar action row of our own, copied from PaldexToModel so it sorts left of the tab keys; PalUI shows it in the
+    // bar while the pal cam is on. The bar draws its icon from the key; the drag guide is drawn over it each frame.
+    static bool AddRotateAction() {
+        auto* Table = UObjectGlobals::StaticFindObject<UDataTable*>(nullptr, nullptr, STR("/Game/Pal/DataTable/UI/DT_UIInputAction.DT_UIInputAction"));
+        if (!Table) return false;
+        const FName Rotate(kRotateAction, FNAME_Add);
+        if (Table->FindRowUnchecked(Rotate)) return true;
+        UScriptStruct* Row = Table->GetRowStruct();
+        std::uint8_t* Source = Table->FindRowUnchecked(FName(STR("PaldexToModel"), FNAME_Find));
+        if (!Row || !Source) return false;
+        Table->AddRow(Rotate, Source, Row);
+        std::uint8_t* Data = Table->FindRowUnchecked(Rotate);
+        if (!Data) return false;
+        if (FProperty* Display = Row->GetPropertyByNameInChain(STR("DisplayName"))) *Display->ContainerPtrToValuePtr<FText>(Data) = FText(STR("Rotate"));
+        // A button key, as the bar drops axis keys; a press only lays the window out again.
+        if (auto* Keyboard = static_cast<FStructProperty*>(Row->GetPropertyByNameInChain(STR("KeyboardInputTypeInfo")))) {
+            auto* Info = const_cast<UStruct*>(static_cast<const UStruct*>(Keyboard->GetStruct()));
+            if (FProperty* Key = Info->GetPropertyByNameInChain(STR("Key")))
+                *Key->ContainerPtrToValuePtr<FName>(Keyboard->ContainerPtrToValuePtr<std::uint8_t>(Data)) = FName(STR("MiddleMouseButton"), FNAME_Add);
+        }
+        return true;
+    }
 
     void UIManager::EnablePalCamera() {
         if (!CurrentPlayerController || !TargetPal || bIsPalCameraActive) return;
@@ -205,7 +243,7 @@ namespace DynPals {
         UObject* Layout = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetLayoutLibrary"));
         struct { UObject* WorldContextObject; double X; double Y; } Size{CurrentPlayerController, 0.0, 0.0};
         Utils::CallFunction(Layout, STR("GetViewportSize"), &Size, true);
-        struct { std::int32_t X; std::int32_t Y; } Pixels{static_cast<std::int32_t>(Size.X), static_cast<std::int32_t>(Size.Y)};
+        struct { std::int32_t X; std::int32_t Y; } Pixels{static_cast<std::int32_t>(Size.X * kCaptureScale), static_cast<std::int32_t>(Size.Y * kCaptureScale)};
         Utils::CallFunction(CaptureWidget, STR("Initialize_FreeSize"), &Pixels, true);
         struct { std::int32_t ZOrder; bool ReturnValue; } Order{kCaptureZOrder, false};
         Utils::CallFunction(CaptureWidget, STR("AddToPlayerScreen"), &Order, true);
@@ -215,7 +253,7 @@ namespace DynPals {
         Utils::GetPropertyValue<UObject*>(CaptureWidget, STR("CaptureCamera"), Set, true);
         UObject* Original = nullptr;
         if (Set) Utils::GetPropertyValue<UObject*>(Set, STR("SceneCaptureComponent2D"), Original, true);
-        CaptureComponent = AddLitCapture(Set, Original);
+        CaptureComponent = Original;
         if (!CaptureComponent) {
             DP_LOG(Warning, "[Capture] the pal render widget has no capture component");
             StopCapture();
@@ -224,19 +262,29 @@ namespace DynPals {
         Utils::CallFunction(CaptureComponent, STR("ClearShowOnlyComponents"), nullptr, true);
         struct { UObject* InActor; bool bIncludeFromChildActors; } Only{TargetPal, true};
         Utils::CallFunction(CaptureComponent, STR("ShowOnlyActorComponents"), &Only, true);
-        // The capture set's studio walls, as a dark backdrop for glowing effects.
-        for (const wchar_t* Wall : {STR("Cube"), STR("Cube1"), STR("Cube2"), STR("Cube3"), STR("Cube4"), STR("Cube5")}) {
+        // As in the game's viewer, only its studio lights reach the pal: both move to lighting channel 2 while captured.
+        struct { bool bChannel0; bool bChannel1; bool bChannel2; } StudioOnly{false, false, true};
+        for (const wchar_t* Light : {STR("RectLight"), STR("PointLight_1"), STR("PointLight_2")}) {
             UObject* Piece = nullptr;
-            Utils::GetPropertyValue<UObject*>(Set, Wall, Piece, true);
-            if (!Piece) continue;
-            struct { UObject* InComponent; } Add{Piece};
-            Utils::CallFunction(CaptureComponent, STR("ShowOnlyComponent"), &Add, true);
+            Utils::GetPropertyValue<UObject*>(Set, Light, Piece, true);
+            if (Piece) Utils::CallFunction(Piece, STR("SetLightingChannels"), &StudioOnly, true);
+        }
+        {
+            auto* Primitive = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.PrimitiveComponent"));
+            struct { UClass* ComponentClass; TArray<UObject*> ReturnValue; } Parts{Primitive, {}};
+            if (Primitive) Utils::CallFunction(TargetPal, STR("K2_GetComponentsByClass"), &Parts, true);
+            for (UObject* Each : Parts.ReturnValue) {
+                FProperty* Channels = Each ? Utils::GetProperty(Each, STR("LightingChannels"), true) : nullptr;
+                if (!Channels) continue;
+                CaptureChannels.emplace_back(Each, *Channels->ContainerPtrToValuePtr<std::uint8_t>(Each));
+                Utils::CallFunction(Each, STR("SetLightingChannels"), &StudioOnly, true);
+            }
         }
         Utils::SetPropertyValue<std::uint8_t>(CaptureComponent, STR("PrimitiveRenderMode"), kShowOnlyList, true);
         // Keeps temporal history, which dithered fur and wing materials need.
         Utils::SetPropertyValue<bool>(CaptureComponent, STR("bAlwaysPersistRenderingState"), true, true);
-        // SCS_FinalColorLDR: tonemapped and exposed as the main view, translucency included.
-        Utils::SetPropertyValue<std::uint8_t>(CaptureComponent, STR("CaptureSource"), kFinalColour, true);
+        // SCS_SceneColorHDR keeps the coverage alpha the widget's material cuts the pal out with, over the grid.
+        Utils::SetPropertyValue<std::uint8_t>(CaptureComponent, STR("CaptureSource"), kSceneColour, true);
 
         UObject* CameraManager = nullptr;
         Utils::GetPropertyValue<UObject*>(CurrentPlayerController, STR("PlayerCameraManager"), CameraManager, true);
@@ -244,7 +292,8 @@ namespace DynPals {
         if (CameraManager) Utils::CallFunction(CameraManager, STR("GetFOVAngle"), &Fov, true);
         Utils::SetPropertyValue<float>(CaptureComponent, STR("FOVAngle"), Fov, true);
 
-        AddCaptureBackdrop();
+        // Without the backdrop the main view shows the world from the capture's own pose, under the pal.
+        if (SaveManager::Get().Settings.bCameraBackdrop) AddCaptureBackdrop();
         // Framed once from the opening pose; idle animations would shake a framing re-read each tick.
         struct { bool bOnlyCollidingComponents; uint8_t Pad[7]; FVector_UE5 Origin; FVector_UE5 BoxExtent; } Bounds{true, {0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
         Utils::CallFunction(TargetPal, STR("GetActorBounds"), &Bounds, true);
@@ -253,7 +302,10 @@ namespace DynPals {
         const double MaxExtent = std::max({Bounds.BoxExtent.X, Bounds.BoxExtent.Y, Bounds.BoxExtent.Z});
         CaptureDistance = std::clamp(MaxExtent * 2.8, 350.0, 3500.0);
         CaptureHeight = Bounds.Origin.Z - At.Z;
+        SetUpStudioLights(Set);
 
+        if (!AddRotateAction()) DP_LOG(Warning, "[Capture] the rotate action row could not be added");
+        else if (S->Window) S->Window->AddBarAction(Utils::WStringToString(kRotateAction));
         CapturedPal = TargetPal;
         CaptureSet = Set;
         PlaceCapture();
@@ -262,55 +314,9 @@ namespace DynPals {
         Utils::CallFunction(CurrentPlayerController, STR("GetViewTarget"), &Viewing, true);
         CaptureViewReturn = Viewing.ReturnValue;
         AimMainView(CaptureSet);
+        if (SaveManager::Get().Settings.bCameraBackdrop) SetCaptureCVars(true);
         SwapCaptureMaterials(Set);
         DP_LOG(Normal, "[Capture] showing {} at {}x{}, fov {:.1f}", TargetPal->GetName(), Pixels.X, Pixels.Y, Fov);
-    }
-
-    // Show flags apply only as a capture component registers, and the capture set's own turns off
-    // post processing and most lighting. A twin with those back on takes over its render target.
-    UObject* UIManager::AddLitCapture(UObject* Set, UObject* Original) {
-        auto* Class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.SceneCaptureComponent2D"));
-        if (!Set || !Original || !Class) return Original;
-
-        // FTransform: rotation quat, translation, scale, each four doubles.
-        const double Identity[12]{0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0};
-        UObject* Twin = nullptr;
-        CallNamed(Set, STR("AddComponentByClass"), [&](const auto& At) {
-            if (auto* Into = At(STR("Class"))) *reinterpret_cast<UClass**>(Into) = Class;
-            if (auto* Into = At(STR("RelativeTransform"))) std::memcpy(Into, Identity, sizeof(Identity));
-            if (auto* Into = At(STR("bDeferredFinishing"))) *Into = 1;
-        }, [&](const auto& At) {
-            if (auto* From = At(STR("ReturnValue"))) Twin = *reinterpret_cast<UObject**>(From);
-        });
-        if (!Twin) {
-            DP_LOG(Warning, "[Capture] no lit capture component; keeping the capture set's");
-            return Original;
-        }
-
-        struct FlagSetting { FString Name; bool bEnabled; };
-        if (FProperty* Prop = Utils::GetProperty(Original, STR("ShowFlagSettings"), true)) {
-            Prop->CopyCompleteValue_InContainer(Twin, Original);
-            static constexpr std::wstring_view kLit[] = {
-                L"SkyLighting", L"AmbientOcclusion", L"DynamicShadows", L"AmbientCubemap", L"ScreenSpaceReflections",
-                L"ReflectionEnvironment", L"DistanceFieldAO", L"PostProcessing", L"ToneCurve", L"Bloom", L"LocalExposure"};
-            for (FlagSetting& Each : *Prop->ContainerPtrToValuePtr<TArray<FlagSetting>>(Twin)) {
-                const std::wstring_view Name{*Each.Name};
-                if (std::ranges::find(kLit, Name) != std::end(kLit)) Each.bEnabled = true;
-            }
-        }
-        Utils::SetPropertyValue<bool>(Twin, STR("bCaptureEveryFrame"), false, true);
-        Utils::SetPropertyValue<bool>(Twin, STR("bCaptureOnMovement"), false, true);
-
-        CallNamed(Set, STR("FinishAddComponent"), [&](const auto& At) {
-            if (auto* Into = At(STR("Component"))) *reinterpret_cast<UObject**>(Into) = Twin;
-            if (auto* Into = At(STR("RelativeTransform"))) std::memcpy(Into, Identity, sizeof(Identity));
-        });
-
-        UObject* Target = nullptr;
-        Utils::GetPropertyValue<UObject*>(Original, STR("TextureTarget"), Target, true);
-        Utils::SetPropertyValue<UObject*>(Twin, STR("TextureTarget"), Target, true);
-        Utils::SetPropertyValue<UObject*>(Original, STR("TextureTarget"), nullptr, true);
-        return Twin;
     }
 
     // An opaque dark image under Image_Captured, so the world stays hidden where the capture drew nothing.
@@ -331,20 +337,92 @@ namespace DynPals {
             DP_LOG(Warning, "[Capture] Image_Captured sits in a {}; no backdrop", PanelClass);
             return;
         }
-        FStaticConstructObjectParameters Made{ImageClass, Tree};
-        UObject* Backdrop = UObjectGlobals::StaticConstructObject(Made);
-        if (!Backdrop) return;
-        struct { float R, G, B, A; } Colour{0.015f, 0.017f, 0.022f, 1.0f};
-        Utils::CallFunction(Backdrop, STR("SetColorAndOpacity"), &Colour, true);
-        struct { UObject* Content; UObject* ReturnValue; } Added{Backdrop, nullptr};
-        Utils::CallFunction(Parent.ReturnValue, STR("AddChild"), &Added, true);
-        if (!Added.ReturnValue) return;
-        struct { double MinX, MinY, MaxX, MaxY; } Anchors{0.0, 0.0, 1.0, 1.0};
-        Utils::CallFunction(Added.ReturnValue, STR("SetAnchors"), &Anchors, true);
-        struct { float Left, Top, Right, Bottom; } Offsets{0.0f, 0.0f, 0.0f, 0.0f};
-        Utils::CallFunction(Added.ReturnValue, STR("SetOffsets"), &Offsets, true);
-        struct { std::int32_t InZOrder; } Under{-1};
-        Utils::CallFunction(Added.ReturnValue, STR("SetZOrder"), &Under, true);
+        // The menus' dark teal under their grid, as the Tips page.
+        const auto Fill = [&](float R, float G, float B, float A, UObject* Material, std::int32_t Order) {
+            FStaticConstructObjectParameters Made{ImageClass, Tree};
+            UObject* Layer = UObjectGlobals::StaticConstructObject(Made);
+            if (!Layer) return;
+            if (Material) {
+                // A tile at its own size, repeated across the screen.
+                struct { UObject* Texture; } Brush{Material};
+                Utils::CallFunction(Layer, STR("SetBrushFromTexture"), &Brush, true);
+                if (auto* BrushProp = static_cast<FStructProperty*>(Utils::GetProperty(Layer, STR("Brush"), true))) {
+                    std::uint8_t* At = BrushProp->ContainerPtrToValuePtr<std::uint8_t>(Layer);
+                    auto* BrushStruct = const_cast<UStruct*>(static_cast<const UStruct*>(BrushProp->GetStruct()));
+                    if (FProperty* Tiling = BrushStruct->GetPropertyByNameInChain(STR("Tiling"))) *Tiling->ContainerPtrToValuePtr<std::uint8_t>(At) = 3;
+                    Utils::CallFunction(Layer, STR("SetBrush"), At, true);
+                }
+            }
+            struct { float R, G, B, A; } Colour{R, G, B, A};
+            Utils::CallFunction(Layer, STR("SetColorAndOpacity"), &Colour, true);
+            struct { UObject* Content; UObject* ReturnValue; } Added{Layer, nullptr};
+            Utils::CallFunction(Parent.ReturnValue, STR("AddChild"), &Added, true);
+            if (!Added.ReturnValue) return;
+            struct { double MinX, MinY, MaxX, MaxY; } Anchors{0.0, 0.0, 1.0, 1.0};
+            Utils::CallFunction(Added.ReturnValue, STR("SetAnchors"), &Anchors, true);
+            struct { float Left, Top, Right, Bottom; } Offsets{0.0f, 0.0f, 0.0f, 0.0f};
+            Utils::CallFunction(Added.ReturnValue, STR("SetOffsets"), &Offsets, true);
+            struct { std::int32_t InZOrder; } Under{Order};
+            Utils::CallFunction(Added.ReturnValue, STR("SetZOrder"), &Under, true);
+        };
+        // Under both, a blur of the world behind.
+        if (auto* BlurClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.BackgroundBlur"))) {
+            FStaticConstructObjectParameters Made{BlurClass, Tree};
+            if (UObject* Blur = UObjectGlobals::StaticConstructObject(Made)) {
+                struct { float InStrength; } Strength{kBackdropBlur};
+                Utils::CallFunction(Blur, STR("SetBlurStrength"), &Strength, true);
+                struct { UObject* Content; UObject* ReturnValue; } Added{Blur, nullptr};
+                Utils::CallFunction(Parent.ReturnValue, STR("AddChild"), &Added, true);
+                if (Added.ReturnValue) {
+                    struct { double MinX, MinY, MaxX, MaxY; } Anchors{0.0, 0.0, 1.0, 1.0};
+                    Utils::CallFunction(Added.ReturnValue, STR("SetAnchors"), &Anchors, true);
+                    struct { float Left, Top, Right, Bottom; } Offsets{0.0f, 0.0f, 0.0f, 0.0f};
+                    Utils::CallFunction(Added.ReturnValue, STR("SetOffsets"), &Offsets, true);
+                    struct { std::int32_t InZOrder; } Under{-3};
+                    Utils::CallFunction(Added.ReturnValue, STR("SetZOrder"), &Under, true);
+                }
+            }
+        }
+        // A little of the world shows through.
+        Fill(0.006f, 0.022f, 0.03f, kBackdropOpacity, nullptr, -2);
+        UObject* Grid = static_cast<UObject*>(Utils::LoadAssetSafely(STR("/Game/Pal/Texture/UI/Main_Menu/T_prt_option_note_grid.T_prt_option_note_grid")));
+        if (Grid) Fill(1.0f, 1.0f, 1.0f, 0.35f, Grid, -1);
+        else DP_LOG(Warning, "[Capture] the menu grid did not load");
+    }
+
+    // Console variables held for the capture's lifetime: a cheap hidden main view.
+    void UIManager::SetCaptureCVars(bool bOn) {
+        UObject* Library = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary"));
+        if (!Library || !CurrentPlayerController) return;
+        const auto Read = [&](const wchar_t* Name) {
+            float Value = 0.0f;
+            CallNamed(Library, STR("GetConsoleVariableFloatValue"), [&](const auto& At) {
+                if (auto* Into = At(STR("VariableName"))) new (Into) FString(Name);
+            }, [&](const auto& At) {
+                if (auto* From = At(STR("ReturnValue"))) Value = *reinterpret_cast<float*>(From);
+            });
+            return Value;
+        };
+        const auto Write = [&](const wchar_t* Name, float Value) {
+            const std::wstring Command = std::format(L"{} {:g}", Name, Value);
+            CallNamed(Library, STR("ExecuteConsoleCommand"), [&](const auto& At) {
+                if (auto* Into = At(STR("WorldContextObject"))) *reinterpret_cast<UObject**>(Into) = CurrentPlayerController;
+                if (auto* Into = At(STR("Command"))) new (Into) FString(Command.c_str());
+            });
+            DP_LOG(Normal, "[Capture] {}", Command);
+        };
+        struct Held { const wchar_t* Name; float Value; };
+        static constexpr Held kHeld[] = {{STR("r.ScreenPercentage"), kHiddenViewPercent}};
+        if (bOn) {
+            if (!SavedCVars.empty()) return;
+            for (const Held& Each : kHeld) {
+                SavedCVars.emplace_back(Each.Name, Read(Each.Name));
+                Write(Each.Name, Each.Value);
+            }
+        } else {
+            for (const auto& [Name, Value] : SavedCVars) Write(Name.c_str(), Value);
+            SavedCVars.clear();
+        }
     }
 
     void UIManager::AimMainView(UObject* Target) {
@@ -403,11 +481,70 @@ namespace DynPals {
         CaptureMaterials.clear();
     }
 
+    // The viewer's three lights, set as a key, fill and rim around the pal's centre at the framing's distance, each
+    // scaled from its own distance to the viewer's pal spot by the inverse square, so a pal of any size gets the
+    // viewer's look.
+    void UIManager::SetUpStudioLights(UObject* Set) {
+        StudioLights.clear();
+        FVector_UE5 Spot{0.0, 0.0, 0.0};
+        UObject* ViewerMesh = nullptr;
+        Utils::GetPropertyValue<UObject*>(Set, STR("SkeletalMesh"), ViewerMesh, true);
+        if (ViewerMesh) Utils::CallFunction(ViewerMesh, STR("K2_GetComponentLocation"), &Spot, true);
+        // Camera frame: back toward the camera, right, up.
+        struct Place { const wchar_t* Name; double Back, Right, Up; };
+        static constexpr Place kPlaces[] = {{STR("RectLight"), 0.7, 0.45, 0.55}, {STR("PointLight_1"), 0.7, -0.6, 0.1},
+                                            {STR("PointLight_2"), -0.8, -0.2, 0.55}};
+        const double Reach = CaptureDistance * kStudioReach;
+        for (const Place& Each : kPlaces) {
+            UObject* Light = nullptr;
+            Utils::GetPropertyValue<UObject*>(Set, Each.Name, Light, true);
+            if (!Light) continue;
+            // World positions, read before the rig first moves: the light's reach in the viewer's own layout.
+            FVector_UE5 Rel{0.0, 0.0, 0.0};
+            Utils::CallFunction(Light, STR("K2_GetComponentLocation"), &Rel, true);
+            double Designed = std::hypot(Rel.X - Spot.X, Rel.Y - Spot.Y, Rel.Z - Spot.Z);
+            if (Designed < 1.0) Designed = kStudioDesignedReach;
+            float Intensity = 0.0f;
+            Utils::GetPropertyValue<float>(Light, STR("Intensity"), Intensity, true);
+            struct { float NewIntensity; } Bright{static_cast<float>(Intensity * std::pow(Reach / Designed, 2.0))};
+            Utils::CallFunction(Light, STR("SetIntensity"), &Bright, true);
+            struct { float NewRadius; } Radius{static_cast<float>(Reach * 3.0)};
+            Utils::CallFunction(Light, STR("SetAttenuationRadius"), &Radius, true);
+            const double Length = std::hypot(Each.Back, Each.Right, Each.Up);
+            StudioLights.push_back({Light, Each.Back / Length * Reach, Each.Right / Length * Reach, Each.Up / Length * Reach});
+        }
+    }
+
+    void UIManager::PlaceStudioLights(double X, double Y, double Z, double YawDegrees) {
+        const double Turn = YawDegrees * std::numbers::pi / 180.0;
+        const double Fx = std::cos(Turn), Fy = std::sin(Turn);
+        for (const StudioLight& Each : StudioLights) {
+            if (!Each.Light || !Utils::IsObjectValid(Each.Light)) continue;
+            const FVector_UE5 Where{X - Fx * Each.Back - Fy * Each.Right, Y - Fy * Each.Back + Fx * Each.Right, Z + Each.Up};
+            const double Dx = X - Where.X, Dy = Y - Where.Y, Dz = Z - Where.Z;
+            const FRotator_UE5 Facing{std::atan2(Dz, std::hypot(Dx, Dy)) * 180.0 / std::numbers::pi, std::atan2(Dy, Dx) * 180.0 / std::numbers::pi, 0.0};
+            CallNamed(Each.Light, STR("K2_SetWorldLocationAndRotation"), [&](const auto& At) {
+                if (auto* Into = At(STR("NewLocation"))) *reinterpret_cast<FVector_UE5*>(Into) = Where;
+                if (auto* Into = At(STR("NewRotation"))) *reinterpret_cast<FRotator_UE5*>(Into) = Facing;
+                if (auto* Into = At(STR("bTeleport"))) *Into = 1;
+            });
+        }
+    }
+
     void UIManager::StopCapture() {
+        StudioLights.clear();
+        if (S && S->Window) S->Window->RemoveBarAction(Utils::WStringToString(kRotateAction));
         RestoreCaptureMaterials();
+        for (const auto& [Part, Bits] : CaptureChannels) {
+            if (!Part || !Utils::IsObjectValid(Part)) continue;
+            struct { bool bChannel0; bool bChannel1; bool bChannel2; } Back{(Bits & 1) != 0, (Bits & 2) != 0, (Bits & 4) != 0};
+            Utils::CallFunction(Part, STR("SetLightingChannels"), &Back, true);
+        }
+        CaptureChannels.clear();
         if (CaptureSet) {
             UObject* Back = CaptureViewReturn && Utils::IsObjectValid(CaptureViewReturn) ? CaptureViewReturn : CurrentPlayerController;
             AimMainView(Back);
+            SetCaptureCVars(false);
         }
         CaptureSet = nullptr;
         CaptureViewReturn = nullptr;
@@ -438,7 +575,6 @@ namespace DynPals {
         }
         const OrbitPose Pose = OrbitView(At.X, At.Y, At.Z + CaptureHeight, Distance, Yaw, Side);
 
-        // The capture set's studio lights ride on its actor; bring them along to light the pal.
         struct { UObject* ReturnValue; } Owner{nullptr};
         Utils::CallFunction(CaptureComponent, STR("GetOwner"), &Owner, true);
         CallNamed(Owner.ReturnValue, STR("K2_SetActorLocationAndRotation"), [&](const auto& At) {
@@ -451,7 +587,53 @@ namespace DynPals {
             if (auto* Into = At(STR("NewRotation"))) *reinterpret_cast<FRotator_UE5*>(Into) = {Pose.Pitch, Pose.Yaw, Pose.Roll};
             if (auto* Into = At(STR("bTeleport"))) *Into = 1;
         });
+        PlaceStudioLights(At.X, At.Y, At.Z + CaptureHeight, Pose.Yaw);
         Utils::CallFunction(CaptureComponent, STR("CaptureScene"), nullptr, true);
+        // The bar draws an entry's icon from its key, again on each hover; the rotate entry gets the drag guide every frame.
+        if (RotateEntry && !Utils::IsObjectValid(RotateEntry)) RotateEntry = nullptr;
+        static std::chrono::steady_clock::time_point LastEntrySearch;
+        // The bar pools its entries, so the rotate one is found again by its label.
+        if (std::chrono::steady_clock::now() - LastEntrySearch > std::chrono::milliseconds(250)) {
+            LastEntrySearch = std::chrono::steady_clock::now();
+            UObject* const Was = RotateEntry;
+            RotateEntry = nullptr;
+            std::vector<UObject*> Entries;
+            UObjectGlobals::FindAllOf(STR("WBP_PalActionBarContent_C"), Entries);
+            for (UObject* Each : Entries) {
+                if (!Each || Each->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+                UObject* Label = nullptr;
+                Utils::GetPropertyValue<UObject*>(Each, STR("Text_ActionName"), Label, true);
+                std::wstring Text;
+                if (Label) CallNamed(Label, STR("GetText"), [](const auto&) {}, [&](const auto& At) {
+                    if (auto* From = At(STR("ReturnValue"))) Text = reinterpret_cast<FText*>(From)->ToString();
+                });
+                if (Text == STR("Rotate")) RotateEntry = Each;
+            }
+            // A hover redraws the icon from the key a frame before it is drawn over again, so the entry takes no hover.
+            // ESlateVisibility: Visible 0, HitTestInvisible 3.
+            if (Was != RotateEntry) {
+                std::uint8_t Shown = 0;
+                if (Was && Utils::IsObjectValid(Was)) Utils::CallFunction(Was, STR("SetVisibility"), &Shown, true);
+                Shown = 3;
+                if (RotateEntry) Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
+            }
+        }
+        if (RotateEntry) {
+            if (RotateBrush.empty()) {
+                UObject* Texture = static_cast<UObject*>(Utils::LoadAssetSafely(STR("/Game/Pal/Texture/UI/KeyGuide/mouse/T_MenuKeyGuide_MouseButtonLeft_RightLeft.T_MenuKeyGuide_MouseButtonLeft_RightLeft")));
+                UObject* Library = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary"));
+                if (Texture && Library) CallNamed(Library, STR("MakeBrushFromTexture"), [&](const auto& At) {
+                    if (auto* Into = At(STR("Texture"))) *reinterpret_cast<UObject**>(Into) = Texture;
+                }, [&](const auto& At) {
+                    if (auto* From = At(STR("ReturnValue"))) RotateBrush.assign(From, From + 0xD0);
+                });
+            }
+            UObject* Icon = nullptr;
+            Utils::GetPropertyValue<UObject*>(RotateEntry, STR("InputActionWidget"), Icon, true);
+            if (Icon && !RotateBrush.empty()) CallNamed(Icon, STR("OverrideImage"), [&](const auto& At) {
+                if (auto* Into = At(STR("OverrideBrush"))) std::memcpy(Into, RotateBrush.data(), RotateBrush.size());
+            });
+        }
     }
 
     void UIManager::UpdateTarget() {
@@ -876,6 +1058,16 @@ namespace DynPals {
         S->MenuBindRow = AddBind("Main Menu Toggle", Settings.MenuModifier, Settings.MenuKey, 0);
         S->RerollBindRow = AddBind("Direct Reroll Pal", Settings.RerollModifier, Settings.RerollKey, 2);
         S->CaptureRow = Built(S->Prefs.AddLabel(""), "Label");
+
+        Built(S->Prefs.AddHeader("Pal Camera"), "Header");
+        Built(S->Prefs.AddCheck("Backdrop behind the pal", Settings.bCameraBackdrop, [this](bool bOn) {
+            SaveManager::Get().Settings.bCameraBackdrop = bOn;
+            SaveManager::Get().SaveGlobal();
+            if (CaptureWidget) {
+                StopCapture();
+                StartCapture();
+            }
+        }), "Check").SetTooltip("Off shows the pal's surroundings behind it.");
     }
 
     void UIManager::StartKeyCapture(int Target) {

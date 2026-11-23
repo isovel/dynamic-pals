@@ -10,6 +10,7 @@ namespace DynPals {
     double CameraRotation = 180.0;
     bool bRelativeCamera = true;
     bool bHideHUD = true;
+    bool bCameraBackdrop = true;
     
     std::wstring MenuKey = L"N";
     std::wstring MenuModifier = L"LeftAlt"; 
@@ -47,6 +48,9 @@ namespace DynPals {
         .Field("HideHUD", &DynPalsSettings::bHideHUD)
             .Label("Hide HUD")
             .Help("Hide the game's HUD while the Alt+N inspector is open.")
+        .Field("CameraBackdrop", &DynPalsSettings::bCameraBackdrop)
+            .Label("Pal camera backdrop")
+            .Help("Draw a grid behind the focused pal; off shows its surroundings.")
         .Field("MenuKey", &DynPalsSettings::MenuKey)
             .Label("Menu key")
             .Help("Key names as Unreal spells them: N, F5, Gamepad_FaceButton_Top. None unbinds.")
