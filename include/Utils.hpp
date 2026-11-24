@@ -405,7 +405,7 @@ inline UObject* LoadAssetInternal(const std::wstring& AssetPath, bool bAllowBloc
         
         UObject* ExistingObj = nullptr;
         if (formatted.rfind(L"/", 0) == 0) {
-            ExistingObj = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, formatted.c_str());
+            ExistingObj = PalCore::FindObject<UObject>(formatted.c_str());
         } else {
             UObject* ANY_PACKAGE = reinterpret_cast<UObject*>(-1);
             ExistingObj = UObjectGlobals::StaticFindObject<UObject*>(nullptr, ANY_PACKAGE, formatted.c_str());

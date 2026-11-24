@@ -18,7 +18,7 @@ namespace DynPals {
     };
 
     static void DrawDebugBoxDirect(UObject* WorldContext, FVector_UE5 Center, FVector_UE5 Extent, VFXLinearColor Color, float Duration, float Thickness) {
-        UObject* Lib = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary"));
+        UObject* Lib = PalCore::FindObject<UObject>(STR("/Script/Engine.Default__KismetSystemLibrary"));
         if (!Lib || !Utils::IsObjectValid(Lib)) return;
 
         UFunction* DrawFunc = Lib->GetFunctionByNameInChain(STR("DrawDebugBox"));
@@ -226,7 +226,7 @@ namespace DynPals {
         if (VFXList.empty()) return;
         KillCurrentPreview();
 
-        UObject* GameplayStatics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
+        UObject* GameplayStatics = PalCore::FindObject<UObject>(STR("/Script/Engine.Default__GameplayStatics"));
         UObject* PlayerController = nullptr;
 
         std::vector<UObject*> worlds;
@@ -279,7 +279,7 @@ namespace DynPals {
         std::wstring FuncName = bIsNiagara ? L"SpawnSystemAtLocation" : L"SpawnEmitterAtLocation";
         std::wstring TemplateName = bIsNiagara ? L"SystemTemplate" : L"EmitterTemplate";
 
-        UObject* Lib = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, LibraryPath.c_str());
+        UObject* Lib = PalCore::FindObject<UObject>(LibraryPath.c_str());
         if (Lib && Utils::IsObjectValid(Lib)) {
             UFunction* SpawnFunc = Lib->GetFunctionByNameInChain(FuncName.c_str());
             if (SpawnFunc) {
@@ -451,7 +451,7 @@ namespace DynPals {
         std::wstring FuncName = bIsNiagara ? L"SpawnSystemAttached" : L"SpawnEmitterAttached";
         std::wstring TemplateName = bIsNiagara ? L"SystemTemplate" : L"EmitterTemplate";
 
-        UObject* Lib = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, LibraryPath.c_str());
+        UObject* Lib = PalCore::FindObject<UObject>(LibraryPath.c_str());
         if (!Lib || !Utils::IsObjectValid(Lib)) return nullptr;
 
         UFunction* SpawnFunc = Lib->GetFunctionByNameInChain(FuncName.c_str());

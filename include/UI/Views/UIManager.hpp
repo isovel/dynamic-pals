@@ -93,6 +93,7 @@ namespace DynPals {
         void StartCapture();
         void StopCapture();
         void AddCaptureBackdrop();
+        void KeepRotateIcon();
         void SetUpStudioLights(RC::Unreal::UObject* Set);
         void PlaceStudioLights(double X, double Y, double Z, double YawDegrees);
         void SwapCaptureMaterials(RC::Unreal::UObject* Set);
@@ -132,6 +133,9 @@ namespace DynPals {
         std::vector<StudioLight> StudioLights;
         RC::Unreal::UObject* RotateEntry = nullptr;
         std::vector<std::uint8_t> RotateBrush;
+        RC::Unreal::UObject* RotateTexture = nullptr;
+        std::chrono::steady_clock::time_point LastRotateCheck;
+        std::chrono::steady_clock::time_point LastRotateSearch;
         std::vector<std::pair<std::wstring, float>> SavedCVars;
         std::vector<std::pair<std::int32_t, RC::Unreal::UObject*>> CaptureMaterials;
         std::vector<std::pair<RC::Unreal::UObject*, std::uint8_t>> CaptureChannels;

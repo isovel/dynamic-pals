@@ -201,7 +201,7 @@ static void* ResolveNativeFromThunk(void* ThunkAddress, int TargetCallIndex = -1
 }
 
 static void* GetNativeAddress(const wchar_t* FunctionPath, int TargetCallIndex = -1) {
-    UFunction* FuncObj = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, FunctionPath);
+    UFunction* FuncObj = PalCore::FindObject<UFunction>(FunctionPath);
     if (!FuncObj) {
         DP_LOG(Warning, "[GetNativeAddress] Failed to find UFunction: '{}'", FunctionPath);
         return nullptr;
@@ -602,18 +602,18 @@ void* __fastcall NativeGetCharacterIconTextureBySkinName_Hook(
 }
 
 void HooksManager::RegisterHooks() {
-    UFunction* InitFunc = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/Pal.PalNPC:OnCompletedInitParam"));
+    UFunction* InitFunc = PalCore::FindObject<UFunction>(STR("/Script/Pal.PalNPC:OnCompletedInitParam"));
     if (InitFunc) {
         InitFunc->RegisterPostHook(OnPalSpawnedReady, nullptr);
         DP_LOG(Default, "Successfully hooked OnCompletedInitParam (Native Pipeline Active!)\n");
     }
 
-    UFunction* FunnelSpawnFunc = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/Pal.PalFunnelCharacter:OnSpawned"));
+    UFunction* FunnelSpawnFunc = PalCore::FindObject<UFunction>(STR("/Script/Pal.PalFunnelCharacter:OnSpawned"));
     if (FunnelSpawnFunc) {
         FunnelSpawnFunc->RegisterPostHook(OnPalSpawnedReady, nullptr);
     }
 
-    UFunction* FunnelOnActiveFunc = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/Pal.PalFunnelCharacter:OnActive"));
+    UFunction* FunnelOnActiveFunc = PalCore::FindObject<UFunction>(STR("/Script/Pal.PalFunnelCharacter:OnActive"));
     if (FunnelOnActiveFunc) {
         FunnelOnActiveFunc->RegisterPostHook(OnPalSpawnedReady, nullptr);
     }  
@@ -624,7 +624,7 @@ void HooksManager::RegisterHooks() {
     Unreal::Hook::RegisterEngineTickPreCallback(OnEngineTick, {false, false, STR("DynamicPals"), STR("OnEngineTick")});
     DP_LOG(Default, "Successfully hooked UEngine::Tick (Native EngineTick Active!)\n");
 
-    UFunction* SaveFunc = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/Pal.PalSaveGameManager:StartWorldDataAutoSave"));
+    UFunction* SaveFunc = PalCore::FindObject<UFunction>(STR("/Script/Pal.PalSaveGameManager:StartWorldDataAutoSave"));
     if (SaveFunc) {
         SaveFunc->RegisterPostHook(OnStartedWorldAutoSave, nullptr);
     }
@@ -684,18 +684,18 @@ if (GetSkinIconAddr) {
         Hook_AddFriendshipRankupLog = safetyhook::create_inline(FriendshipRankupAddr, NativeAddFriendshipRankupLog_Hook);
     }
 
-    UFunction* AddToViewportFunc = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/UMG.UserWidget:AddToViewport"));
+    UFunction* AddToViewportFunc = PalCore::FindObject<UFunction>(STR("/Script/UMG.UserWidget:AddToViewport"));
     if (AddToViewportFunc) {
         AddToViewportFunc->RegisterPostHook(OnWidgetAddedToViewport, nullptr);
     }
 
-    UFunction* AddToPlayerScreenFunc = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/UMG.UserWidget:AddToPlayerScreen"));
+    UFunction* AddToPlayerScreenFunc = PalCore::FindObject<UFunction>(STR("/Script/UMG.UserWidget:AddToPlayerScreen"));
     if (AddToPlayerScreenFunc) {
         AddToPlayerScreenFunc->RegisterPostHook(OnWidgetAddedToViewport, nullptr);
     }
 
 
-    UFunction* SetOwnerFunc = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, STR("/Script/Engine.Actor:SetOwner"));
+    UFunction* SetOwnerFunc = PalCore::FindObject<UFunction>(STR("/Script/Engine.Actor:SetOwner"));
     if (SetOwnerFunc) {
         SetOwnerFunc->RegisterPreHook([](UnrealScriptFunctionCallableContext& Context, void*) {
             

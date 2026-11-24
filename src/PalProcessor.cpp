@@ -181,7 +181,7 @@ static bool IsValidPalActor(UObject* Obj) {
 	if (!Cls || !Utils::IsObjectValid(Cls)) return false;
 
 	UClass* PalCharClass = Utils::GetClassCached(STR("/Script/Pal.PalCharacter"));
-	if (!PalCharClass) PalCharClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Pal.PalCharacter"));
+	if (!PalCharClass) PalCharClass = PalCore::FindObject<UClass>(STR("/Script/Pal.PalCharacter"));
 	if (!PalCharClass || !Cls->IsChildOf(PalCharClass)) return false;
 
 	bool bBeingDestroyed = false;
@@ -449,7 +449,7 @@ static void SyncStaticCharacterParams(UObject* SrcStaticParam, UObject* DestChar
 
     // 2. Resolve OldCharID and NewTargetID to hot-swap the AI classes in WazaActionInstancedMap
     std::wstring OldCharID = L"";
-    UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+    UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
     if (PalUtil) {
         struct { UObject* Char; FName RetVal; } CharIDParams{ DestCharacter, FName() };
         Utils::SafeProcessEvent(PalUtil, PalUtil->GetFunctionByNameInChain(STR("GetCharacterIDFromCharacter")), &CharIDParams);
@@ -1249,7 +1249,7 @@ static bool ResolvePalBlueprintPath(UObject* WorldContext, const std::wstring& C
 
 	if (!WorldContext || !Utils::IsObjectValid(WorldContext)) return false;
 
-	UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+	UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
 	if (!PalUtil || !Utils::IsObjectValid(PalUtil)) return false;
 
 	struct {
@@ -1409,7 +1409,7 @@ std::vector<UObject*> PalProcessor::GetLinkedPals(UObject* Character) {
 		}
 	}
 	else {
-		UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+		UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
 		if (PalUtil && Utils::IsObjectValid(PalUtil)) {
 			UFunction* IsOtomoFunc = PalUtil->GetFunctionByNameInChain(STR("IsPlayersOtomo"));
 			if (IsOtomoFunc) {
@@ -1512,7 +1512,7 @@ void PalProcessor::CheckAndTriggerUpdate(UObject* Character) {
 void PalProcessor::ProcessPlayerParty(UObject* WorldContext) {
 	if (!WorldContext || !Utils::IsObjectValid(WorldContext)) return;
 
-	UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+	UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
 	if (!PalUtil || !Utils::IsObjectValid(PalUtil)) return;
 
 	struct {
@@ -2096,7 +2096,7 @@ static void SetPalNickname(UObject* IndivParam, const std::wstring& NewNameStr, 
 	}
 
 	if (!IsWild) {
-		UObject* GameplayStatics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
+		UObject* GameplayStatics = PalCore::FindObject<UObject>(STR("/Script/Engine.Default__GameplayStatics"));
 		UObject* PlayerController = nullptr;
 		if (GameplayStatics) {
 			struct {
@@ -2378,7 +2378,7 @@ bool PalProcessor::ExecuteSwap(UObject* Character, bool ForceReroll, int Explici
 	UObject* Level = Character->GetOuterPrivate();
 	UObject* World = Level ? Level->GetOuterPrivate() : nullptr;
 
-	static UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+	static UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
 	if (!PalUtil || !Utils::IsObjectValid(PalUtil)) return false;
 
 	if (!GCachedProps.bIsCoreGlobalsInit) {
@@ -2868,7 +2868,7 @@ void PalProcessor::ApplySwap(UObject* Character, const SwapConfig& swap, PalPers
     UObject* TargetSkeleton = nullptr;
     UObject* TargetStaticParam = nullptr;
 
-    UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+    UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
     struct {
         UObject* Char;
         FName RetVal;

@@ -134,7 +134,7 @@ namespace DynPals {
             UObject* PlayerController = nullptr;
 
             if (WorldContext && Utils::IsObjectValid(WorldContext)) {
-                UObject* GameplayStatics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
+                UObject* GameplayStatics = PalCore::FindObject<UObject>(STR("/Script/Engine.Default__GameplayStatics"));
                 if (GameplayStatics) {
                     struct { UObject* WorldContextObject; int32_t PlayerIndex; UObject* ReturnValue; } GSParams{WorldContext, 0, nullptr};
                     Utils::CallFunction(GameplayStatics, STR("GetPlayerController"), &GSParams);
@@ -145,7 +145,7 @@ namespace DynPals {
 
             if (!PlayerController || !Utils::IsObjectValid(PlayerController)) return;
 
-            UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+            UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
             if (!PalUtil) return;
 
             UFunction* AlertFunc = PalUtil->GetFunctionByNameInChain(STR("Alert"));

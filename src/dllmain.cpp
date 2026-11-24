@@ -144,7 +144,7 @@ public:
         // Register the listener safely
         GGCListener.Register();
 
-        UObject* KismetLib = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary"));
+        UObject* KismetLib = PalCore::FindObject<UObject>(STR("/Script/Engine.Default__KismetSystemLibrary"));
         if (KismetLib) {
             FString ContentDir;
             DynPals::Utils::CallFunction(KismetLib, STR("GetProjectContentDirectory"), &ContentDir);

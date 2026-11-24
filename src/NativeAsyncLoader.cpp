@@ -286,7 +286,7 @@ namespace DynPals {
             UObject* Level = Requester->GetOuterPrivate();
             UObject* World = (Level && Utils::IsObjectValid(Level)) ? Level->GetOuterPrivate() : nullptr;
 
-            UObject* GameplayStatics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
+            UObject* GameplayStatics = PalCore::FindObject<UObject>(STR("/Script/Engine.Default__GameplayStatics"));
             if (GameplayStatics && World && Utils::IsObjectValid(World)) {
                 struct FTransform_UE5 {
                     struct { double X, Y, Z, W; } Rotation{0, 0, 0, 1};

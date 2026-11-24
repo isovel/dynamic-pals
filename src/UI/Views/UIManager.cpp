@@ -70,7 +70,7 @@ namespace DynPals {
 
     // The share of the screen's width the Inspector and its corner column cover from the left; 0 when unknown.
     static double InspectorRightEdge(UObject* Controller) {
-        UObject* Layout = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetLayoutLibrary"));
+        UObject* Layout = PalCore::FindObject<UObject>(STR("/Script/UMG.Default__WidgetLayoutLibrary"));
         if (!Layout || !Controller) return 0.0;
         struct { UObject* WorldContextObject; double X; double Y; } Size{Controller, 0.0, 0.0};
         Utils::CallFunction(Layout, STR("GetViewportSize"), &Size, true);
@@ -188,7 +188,7 @@ namespace DynPals {
     // A bar action row of our own, copied from PaldexToModel so it sorts left of the tab keys; PalUI shows it in the
     // bar while the pal cam is on. The bar draws its icon from the key; the drag guide is drawn over it each frame.
     static bool AddRotateAction() {
-        auto* Table = UObjectGlobals::StaticFindObject<UDataTable*>(nullptr, nullptr, STR("/Game/Pal/DataTable/UI/DT_UIInputAction.DT_UIInputAction"));
+        auto* Table = PalCore::FindObject<UDataTable>(STR("/Game/Pal/DataTable/UI/DT_UIInputAction.DT_UIInputAction"));
         if (!Table) return false;
         const FName Rotate(kRotateAction, FNAME_Add);
         if (Table->FindRowUnchecked(Rotate)) return true;
@@ -224,7 +224,7 @@ namespace DynPals {
     void UIManager::StartCapture() {
         if (CaptureWidget || !TargetPal || !CurrentPlayerController) return;
 
-        auto* Class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, kInframeRenderClass);
+        auto* Class = PalCore::FindObject<UClass>(kInframeRenderClass);
         if (!Class) Class = static_cast<UClass*>(Utils::LoadAssetSafely(kInframeRenderClass));
         if (!Class) {
             DP_LOG(Warning, "[Capture] {} did not load", kInframeRenderClass);
@@ -232,7 +232,7 @@ namespace DynPals {
         }
         struct { UObject* WorldContextObject; UClass* WidgetType; UObject* OwningPlayer; UObject* ReturnValue; } Made{
             CurrentPlayerController, Class, CurrentPlayerController, nullptr};
-        Utils::CallFunction(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary")),
+        Utils::CallFunction(PalCore::FindObject<UObject>(STR("/Script/UMG.Default__WidgetBlueprintLibrary")),
                             STR("Create"), &Made, true);
         if (!Made.ReturnValue) {
             DP_LOG(Warning, "[Capture] the pal render widget could not be made");
@@ -240,7 +240,7 @@ namespace DynPals {
         }
         CaptureWidget = Made.ReturnValue;
 
-        UObject* Layout = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetLayoutLibrary"));
+        UObject* Layout = PalCore::FindObject<UObject>(STR("/Script/UMG.Default__WidgetLayoutLibrary"));
         struct { UObject* WorldContextObject; double X; double Y; } Size{CurrentPlayerController, 0.0, 0.0};
         Utils::CallFunction(Layout, STR("GetViewportSize"), &Size, true);
         struct { std::int32_t X; std::int32_t Y; } Pixels{static_cast<std::int32_t>(Size.X * kCaptureScale), static_cast<std::int32_t>(Size.Y * kCaptureScale)};
@@ -270,7 +270,7 @@ namespace DynPals {
             if (Piece) Utils::CallFunction(Piece, STR("SetLightingChannels"), &StudioOnly, true);
         }
         {
-            auto* Primitive = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.PrimitiveComponent"));
+            auto* Primitive = PalCore::FindObject<UClass>(STR("/Script/Engine.PrimitiveComponent"));
             struct { UClass* ComponentClass; TArray<UObject*> ReturnValue; } Parts{Primitive, {}};
             if (Primitive) Utils::CallFunction(TargetPal, STR("K2_GetComponentsByClass"), &Parts, true);
             for (UObject* Each : Parts.ReturnValue) {
@@ -327,7 +327,7 @@ namespace DynPals {
         Utils::GetPropertyValue<UObject*>(CaptureWidget, STR("WidgetTree"), Tree, true);
         struct { UObject* ReturnValue; } Parent{nullptr};
         if (Captured) Utils::CallFunction(Captured, STR("GetParent"), &Parent, true);
-        auto* ImageClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.Image"));
+        auto* ImageClass = PalCore::FindObject<UClass>(STR("/Script/UMG.Image"));
         if (!Parent.ReturnValue || !Tree || !ImageClass) {
             DP_LOG(Warning, "[Capture] no panel holds Image_Captured");
             return;
@@ -366,7 +366,7 @@ namespace DynPals {
             Utils::CallFunction(Added.ReturnValue, STR("SetZOrder"), &Under, true);
         };
         // Under both, a blur of the world behind.
-        if (auto* BlurClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.BackgroundBlur"))) {
+        if (auto* BlurClass = PalCore::FindObject<UClass>(STR("/Script/UMG.BackgroundBlur"))) {
             FStaticConstructObjectParameters Made{BlurClass, Tree};
             if (UObject* Blur = UObjectGlobals::StaticConstructObject(Made)) {
                 struct { float InStrength; } Strength{kBackdropBlur};
@@ -392,7 +392,7 @@ namespace DynPals {
 
     // Console variables held for the capture's lifetime: a cheap hidden main view.
     void UIManager::SetCaptureCVars(bool bOn) {
-        UObject* Library = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary"));
+        UObject* Library = PalCore::FindObject<UObject>(STR("/Script/Engine.Default__KismetSystemLibrary"));
         if (!Library || !CurrentPlayerController) return;
         const auto Read = [&](const wchar_t* Name) {
             float Value = 0.0f;
@@ -531,6 +531,74 @@ namespace DynPals {
         }
     }
 
+    static std::wstring EntryLabel(UObject* Entry) {
+        UObject* Label = nullptr;
+        Utils::GetPropertyValue<UObject*>(Entry, STR("Text_ActionName"), Label, true);
+        std::wstring Text;
+        if (Label) CallNamed(Label, STR("GetText"), [](const auto&) {}, [&](const auto& At) {
+            if (auto* From = At(STR("ReturnValue"))) Text = reinterpret_cast<FText*>(From)->ToString();
+        });
+        return Text;
+    }
+
+    // The bar draws an entry's icon from its key, again on each hover; the rotate entry gets the drag guide over it.
+    // The bar pools its entries, so the one held is checked by its label, and the slow search over every object runs
+    // only when it is lost.
+    void UIManager::KeepRotateIcon() {
+        const auto Now = std::chrono::steady_clock::now();
+        UObject* const Was = RotateEntry;
+        if (Now - LastRotateCheck >= std::chrono::milliseconds(250)) {
+            LastRotateCheck = Now;
+            if (RotateEntry && (!Utils::IsObjectValid(RotateEntry) || EntryLabel(RotateEntry) != STR("Rotate"))) RotateEntry = nullptr;
+            if (!RotateEntry && Now - LastRotateSearch > std::chrono::seconds(1)) {
+                LastRotateSearch = Now;
+                std::vector<UObject*> Entries;
+                UObjectGlobals::FindAllOf(STR("WBP_PalActionBarContent_C"), Entries);
+                for (UObject* Each : Entries) {
+                    if (Each && !Each->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject)) &&
+                        EntryLabel(Each) == STR("Rotate")) RotateEntry = Each;
+                }
+            }
+            // A hover redraws the icon from the key before it is drawn over again, so the entry takes no hover.
+            // ESlateVisibility: Visible 0, HitTestInvisible 3.
+            if (Was != RotateEntry) {
+                std::uint8_t Shown = 0;
+                if (Was && Utils::IsObjectValid(Was)) Utils::CallFunction(Was, STR("SetVisibility"), &Shown, true);
+                Shown = 3;
+                if (RotateEntry) Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
+            }
+        }
+        if (!RotateEntry || !Utils::IsObjectValid(RotateEntry)) return;
+
+        if (!RotateTexture || !Utils::IsObjectValid(RotateTexture)) {
+            RotateTexture = static_cast<UObject*>(Utils::LoadAssetSafely(STR("/Game/Pal/Texture/UI/KeyGuide/mouse/T_MenuKeyGuide_MouseButtonLeft_RightLeft.T_MenuKeyGuide_MouseButtonLeft_RightLeft")));
+            RotateBrush.clear();
+        }
+        UObject* const Texture = RotateTexture;
+        if (RotateBrush.empty()) {
+            UObject* Library = PalCore::FindObject<UObject>(STR("/Script/UMG.Default__WidgetBlueprintLibrary"));
+            if (Texture && Library) CallNamed(Library, STR("MakeBrushFromTexture"), [&](const auto& At) {
+                if (auto* Into = At(STR("Texture"))) *reinterpret_cast<UObject**>(Into) = Texture;
+            }, [&](const auto& At) {
+                if (auto* From = At(STR("ReturnValue"))) RotateBrush.assign(From, From + 0xD0);
+            });
+        }
+        UObject* Icon = nullptr;
+        Utils::GetPropertyValue<UObject*>(RotateEntry, STR("InputActionWidget"), Icon, true);
+        if (!Icon || RotateBrush.empty()) return;
+        // FSlateBrush's resource sits at a fixed place; read through its property to compare with the drag guide.
+        auto* BrushStruct = PalCore::FindObject<UStruct>(STR("/Script/SlateCore.SlateBrush"));
+        FProperty* Resource = BrushStruct ? BrushStruct->GetPropertyByNameInChain(STR("ResourceObject")) : nullptr;
+        UObject* Showing = nullptr;
+        CallNamed(Icon, STR("GetIcon"), [](const auto&) {}, [&](const auto& At) {
+            if (auto* From = At(STR("ReturnValue")); From && Resource) Showing = *Resource->ContainerPtrToValuePtr<UObject*>(From);
+        });
+        if (Showing == Texture) return;
+        CallNamed(Icon, STR("OverrideImage"), [&](const auto& At) {
+            if (auto* Into = At(STR("OverrideBrush"))) std::memcpy(Into, RotateBrush.data(), RotateBrush.size());
+        });
+    }
+
     void UIManager::StopCapture() {
         StudioLights.clear();
         if (S && S->Window) S->Window->RemoveBarAction(Utils::WStringToString(kRotateAction));
@@ -589,51 +657,7 @@ namespace DynPals {
         });
         PlaceStudioLights(At.X, At.Y, At.Z + CaptureHeight, Pose.Yaw);
         Utils::CallFunction(CaptureComponent, STR("CaptureScene"), nullptr, true);
-        // The bar draws an entry's icon from its key, again on each hover; the rotate entry gets the drag guide every frame.
-        if (RotateEntry && !Utils::IsObjectValid(RotateEntry)) RotateEntry = nullptr;
-        static std::chrono::steady_clock::time_point LastEntrySearch;
-        // The bar pools its entries, so the rotate one is found again by its label.
-        if (std::chrono::steady_clock::now() - LastEntrySearch > std::chrono::milliseconds(250)) {
-            LastEntrySearch = std::chrono::steady_clock::now();
-            UObject* const Was = RotateEntry;
-            RotateEntry = nullptr;
-            std::vector<UObject*> Entries;
-            UObjectGlobals::FindAllOf(STR("WBP_PalActionBarContent_C"), Entries);
-            for (UObject* Each : Entries) {
-                if (!Each || Each->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
-                UObject* Label = nullptr;
-                Utils::GetPropertyValue<UObject*>(Each, STR("Text_ActionName"), Label, true);
-                std::wstring Text;
-                if (Label) CallNamed(Label, STR("GetText"), [](const auto&) {}, [&](const auto& At) {
-                    if (auto* From = At(STR("ReturnValue"))) Text = reinterpret_cast<FText*>(From)->ToString();
-                });
-                if (Text == STR("Rotate")) RotateEntry = Each;
-            }
-            // A hover redraws the icon from the key a frame before it is drawn over again, so the entry takes no hover.
-            // ESlateVisibility: Visible 0, HitTestInvisible 3.
-            if (Was != RotateEntry) {
-                std::uint8_t Shown = 0;
-                if (Was && Utils::IsObjectValid(Was)) Utils::CallFunction(Was, STR("SetVisibility"), &Shown, true);
-                Shown = 3;
-                if (RotateEntry) Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
-            }
-        }
-        if (RotateEntry) {
-            if (RotateBrush.empty()) {
-                UObject* Texture = static_cast<UObject*>(Utils::LoadAssetSafely(STR("/Game/Pal/Texture/UI/KeyGuide/mouse/T_MenuKeyGuide_MouseButtonLeft_RightLeft.T_MenuKeyGuide_MouseButtonLeft_RightLeft")));
-                UObject* Library = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/UMG.Default__WidgetBlueprintLibrary"));
-                if (Texture && Library) CallNamed(Library, STR("MakeBrushFromTexture"), [&](const auto& At) {
-                    if (auto* Into = At(STR("Texture"))) *reinterpret_cast<UObject**>(Into) = Texture;
-                }, [&](const auto& At) {
-                    if (auto* From = At(STR("ReturnValue"))) RotateBrush.assign(From, From + 0xD0);
-                });
-            }
-            UObject* Icon = nullptr;
-            Utils::GetPropertyValue<UObject*>(RotateEntry, STR("InputActionWidget"), Icon, true);
-            if (Icon && !RotateBrush.empty()) CallNamed(Icon, STR("OverrideImage"), [&](const auto& At) {
-                if (auto* Into = At(STR("OverrideBrush"))) std::memcpy(Into, RotateBrush.data(), RotateBrush.size());
-            });
-        }
+        KeepRotateIcon();
     }
 
     void UIManager::UpdateTarget() {
@@ -721,7 +745,7 @@ namespace DynPals {
                 TargetInstanceID = Utils::GuidToWString(IDStruct.InstanceId);
             }
 
-            UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+            UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
             struct { UObject* Char; FName RetVal; } CharIDParams{TargetPal, FName()};
             if (PalUtil) Utils::CallFunction(PalUtil, STR("GetCharacterIDFromCharacter"), &CharIDParams);
             TargetCharID = PalProcessor::Get().StripCharacterPrefix(CharIDParams.RetVal.ToString());
@@ -1172,7 +1196,7 @@ namespace DynPals {
             }
         }
 
-        UObject* PalUtil = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Pal.Default__PalUtility"));
+        UObject* PalUtil = PalCore::FindObject<UObject>(STR("/Script/Pal.Default__PalUtility"));
         if (PalUtil) {
             struct { UObject* Actor; bool RetVal; } WildParams{TargetPal, false};
             Utils::CallFunction(PalUtil, STR("IsWildNPC"), &WildParams);
