@@ -303,6 +303,13 @@ namespace DynPals {
         CaptureDistance = std::clamp(MaxExtent * 2.8, 350.0, 3500.0);
         CaptureHeight = Bounds.Origin.Z - At.Z;
         SetUpStudioLights(Set);
+        // The rig's studio walls would close in the main view, which sits where the capture camera does.
+        for (const wchar_t* Wall : {STR("Cube"), STR("Cube1"), STR("Cube2"), STR("Cube3"), STR("Cube4"), STR("Cube5")}) {
+            UObject* Mesh = nullptr;
+            Utils::GetPropertyValue<UObject*>(Set, Wall, Mesh, true);
+            struct { bool bNewHidden; bool bPropagateToChildren; } Hide{true, false};
+            if (Mesh) Utils::CallFunction(Mesh, STR("SetHiddenInGame"), &Hide, true);
+        }
 
         if (!AddRotateAction()) DP_LOG(Warning, "[Capture] the rotate action row could not be added");
         else if (S->Window) S->Window->AddBarAction(Utils::WStringToString(kRotateAction));
