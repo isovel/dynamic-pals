@@ -65,6 +65,33 @@ namespace DynPals {
     static constexpr double kMenuWidth = 650.0;
     static constexpr double kMenuHeight = 760.0;
     static constexpr PalUI::ScreenPlacement kMenuPlacement{0.05, 0.5, 0.0, 0.5};
+    struct WorldBounds { FVector_UE5 Origin; FVector_UE5 BoxExtent; };
+
+    // The pal's mesh asset bounds in its reference pose, placed and scaled by the mesh component;
+    // the live actor bounds when the asset can't be read.
+    static WorldBounds RestPoseBounds(UObject* Pal) {
+        UObject* Mesh = nullptr;
+        Utils::GetPropertyValue<UObject*>(Pal, STR("Mesh"), Mesh, true);
+        struct { UObject* ReturnValue; } Asset{nullptr};
+        if (Mesh) Utils::CallFunction(Mesh, STR("GetSkinnedAsset"), &Asset, true);
+        if (Asset.ReturnValue && Utils::IsObjectValid(Asset.ReturnValue)) {
+            struct { FVector_UE5 Origin; FVector_UE5 BoxExtent; double SphereRadius; } Local{};
+            Utils::CallFunction(Asset.ReturnValue, STR("GetImportedBounds"), &Local, true);
+            FVector_UE5 Place{0.0, 0.0, 0.0}, Scale{1.0, 1.0, 1.0};
+            Utils::CallFunction(Mesh, STR("K2_GetComponentLocation"), &Place, true);
+            Utils::CallFunction(Mesh, STR("K2_GetComponentScale"), &Scale, true);
+            const double Size = std::max({std::abs(Scale.X), std::abs(Scale.Y), std::abs(Scale.Z)});
+            const double Extent = std::max({Local.BoxExtent.X, Local.BoxExtent.Y, Local.BoxExtent.Z});
+            // Only the height of the centre is used, and the mesh's yaw leaves it alone.
+            if (Extent > 0.0 && Size > 0.0)
+                return {{Place.X, Place.Y, Place.Z + Local.Origin.Z * Scale.Z},
+                        {Local.BoxExtent.X * Size, Local.BoxExtent.Y * Size, Local.BoxExtent.Z * Size}};
+        }
+        struct { bool bOnlyCollidingComponents; uint8_t Pad[7]; FVector_UE5 Origin; FVector_UE5 BoxExtent; } Live{true, {0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+        Utils::CallFunction(Pal, STR("GetActorBounds"), &Live, true);
+        return {Live.Origin, Live.BoxExtent};
+    }
+
     // The corner column beside the frame (PalUI's CornerWidth).
     static constexpr double kCornerWidth = 72.0;
 
@@ -172,8 +199,9 @@ namespace DynPals {
     static constexpr std::uint8_t kShowOnlyList = 2;
     static constexpr std::uint8_t kSceneColour = 0;
     static constexpr float kHiddenViewPercent = 10.0f;
-    // The capture's share of the viewport's pixels on each axis; the image stretches back to full screen.
-    static constexpr double kCaptureScale = 2.0 / 3.0;
+    // The capture's share of the viewport's pixels on each axis comes from the render scale setting; the image
+    // scales back to full screen, so above 1 its filtering stands in for the AA the capture skips.
+    static constexpr double kMinRenderScale = 0.5, kMaxRenderScale = 3.0;
     // On the player screen, under the game's UI root that holds PalUI's windows.
     static constexpr std::int32_t kCaptureZOrder = -1'000'000;
     // The studio lights' distance from the pal's centre, as a share of the camera's.
@@ -243,7 +271,8 @@ namespace DynPals {
         UObject* Layout = PalCore::FindObject<UObject>(STR("/Script/UMG.Default__WidgetLayoutLibrary"));
         struct { UObject* WorldContextObject; double X; double Y; } Size{CurrentPlayerController, 0.0, 0.0};
         Utils::CallFunction(Layout, STR("GetViewportSize"), &Size, true);
-        struct { std::int32_t X; std::int32_t Y; } Pixels{static_cast<std::int32_t>(Size.X * kCaptureScale), static_cast<std::int32_t>(Size.Y * kCaptureScale)};
+        const double Scale = std::clamp(SaveManager::Get().Settings.CameraRenderScale, kMinRenderScale, kMaxRenderScale);
+        struct { std::int32_t X; std::int32_t Y; } Pixels{static_cast<std::int32_t>(Size.X * Scale), static_cast<std::int32_t>(Size.Y * Scale)};
         Utils::CallFunction(CaptureWidget, STR("Initialize_FreeSize"), &Pixels, true);
         struct { std::int32_t ZOrder; bool ReturnValue; } Order{kCaptureZOrder, false};
         Utils::CallFunction(CaptureWidget, STR("AddToPlayerScreen"), &Order, true);
@@ -294,14 +323,13 @@ namespace DynPals {
 
         // Without the backdrop the main view shows the world from the capture's own pose, under the pal.
         if (SaveManager::Get().Settings.bCameraBackdrop) AddCaptureBackdrop();
-        // Framed once from the opening pose; idle animations would shake a framing re-read each tick.
-        struct { bool bOnlyCollidingComponents; uint8_t Pad[7]; FVector_UE5 Origin; FVector_UE5 BoxExtent; } Bounds{true, {0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
-        Utils::CallFunction(TargetPal, STR("GetActorBounds"), &Bounds, true);
+        // Framed from the mesh asset's reference-pose bounds, so the pose the pal is caught in changes nothing.
         FVector_UE5 At{0.0, 0.0, 0.0};
         Utils::CallFunction(TargetPal, STR("K2_GetActorLocation"), &At, true);
-        const double MaxExtent = std::max({Bounds.BoxExtent.X, Bounds.BoxExtent.Y, Bounds.BoxExtent.Z});
+        const auto Framing = RestPoseBounds(TargetPal);
+        const double MaxExtent = std::max({Framing.BoxExtent.X, Framing.BoxExtent.Y, Framing.BoxExtent.Z});
         CaptureDistance = std::clamp(MaxExtent * 2.8, 350.0, 3500.0);
-        CaptureHeight = Bounds.Origin.Z - At.Z;
+        CaptureHeight = Framing.Origin.Z - At.Z;
         SetUpStudioLights(Set);
         // The rig's studio walls would close in the main view, which sits where the capture camera does.
         for (const wchar_t* Wall : {STR("Cube"), STR("Cube1"), STR("Cube2"), STR("Cube3"), STR("Cube4"), STR("Cube5")}) {
@@ -323,7 +351,7 @@ namespace DynPals {
         AimMainView(CaptureSet);
         if (SaveManager::Get().Settings.bCameraBackdrop) SetCaptureCVars(true);
         SwapCaptureMaterials(Set);
-        DP_LOG(Normal, "[Capture] showing {} at {}x{}, fov {:.1f}", TargetPal->GetName(), Pixels.X, Pixels.Y, Fov);
+        DP_LOG(Verbose, "[Capture] showing {} at {}x{}, fov {:.1f}", TargetPal->GetName(), Pixels.X, Pixels.Y, Fov);
     }
 
     // An opaque dark image under Image_Captured, so the world stays hidden where the capture drew nothing.
@@ -416,7 +444,7 @@ namespace DynPals {
                 if (auto* Into = At(STR("WorldContextObject"))) *reinterpret_cast<UObject**>(Into) = CurrentPlayerController;
                 if (auto* Into = At(STR("Command"))) new (Into) FString(Command.c_str());
             });
-            DP_LOG(Normal, "[Capture] {}", Command);
+            DP_LOG(Verbose, "[Capture] {}", Command);
         };
         struct Held { const wchar_t* Name; float Value; };
         static constexpr Held kHeld[] = {{STR("r.ScreenPercentage"), kHiddenViewPercent}};
@@ -462,7 +490,7 @@ namespace DynPals {
                 Each = Parent;
             }
             if (!Override) continue;
-            DP_LOG(Normal, "[Capture] slot {} uses {}", Slot, Override->GetName());
+            DP_LOG(Verbose, "[Capture] slot {} uses {}", Slot, Override->GetName());
             CallNamed(Mesh, STR("CreateDynamicMaterialInstance"), [&](const auto& At) {
                 if (auto* Into = At(STR("ElementIndex"))) *reinterpret_cast<std::int32_t*>(Into) = Slot;
                 if (auto* Into = At(STR("SourceMaterial"))) *reinterpret_cast<UObject**>(Into) = Override;
@@ -551,29 +579,65 @@ namespace DynPals {
     // The bar draws an entry's icon from its key, again on each hover; the rotate entry gets the drag guide over it.
     // The bar pools its entries, so the one held is checked by its label, and the slow search over every object runs
     // only when it is lost.
+    // The bar that lists an entry: the entry sits in the widget tree of the bar's owner, WBP_PalActionBar.
+    static UObject* BarOf(UObject* Entry) {
+        UObject* Tree = Entry ? Entry->GetOuterPrivate() : nullptr;
+        UObject* Owner = Tree ? Tree->GetOuterPrivate() : nullptr;
+        UObject* Bar = nullptr;
+        if (Owner && Utils::IsObjectValid(Owner)) Utils::GetPropertyValue<UObject*>(Owner, STR("CommonBoundActionBar_33"), Bar, true);
+        return Bar && Utils::IsObjectValid(Bar) && Bar->GetClassPrivate()->GetFunctionByNameInChain(STR("GetAllEntries")) ? Bar : nullptr;
+    }
+
+    // The bar pools its entries and a dropped one keeps its label; only the bar's live entries count.
+    static bool IsLiveEntry(UObject* Entry) {
+        UObject* Bar = BarOf(Entry);
+        if (!Bar) return true;
+        struct { TArray<UObject*> ReturnValue; } Live{};
+        Utils::CallFunction(Bar, STR("GetAllEntries"), &Live, true);
+        for (UObject* Each : Live.ReturnValue) if (Each == Entry) return true;
+        return false;
+    }
+
     void UIManager::KeepRotateIcon() {
         const auto Now = std::chrono::steady_clock::now();
         UObject* const Was = RotateEntry;
         if (Now - LastRotateCheck >= std::chrono::milliseconds(250)) {
             LastRotateCheck = Now;
-            if (RotateEntry && (!Utils::IsObjectValid(RotateEntry) || EntryLabel(RotateEntry) != STR("Rotate"))) RotateEntry = nullptr;
-            if (!RotateEntry && Now - LastRotateSearch > std::chrono::seconds(1)) {
-                LastRotateSearch = Now;
-                std::vector<UObject*> Entries;
-                UObjectGlobals::FindAllOf(STR("WBP_PalActionBarContent_C"), Entries);
-                for (UObject* Each : Entries) {
-                    if (Each && !Each->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject)) &&
-                        EntryLabel(Each) == STR("Rotate")) RotateEntry = Each;
+            if (RotateEntry && (!Utils::IsObjectValid(RotateEntry) || EntryLabel(RotateEntry) != STR("Rotate") || !IsLiveEntry(RotateEntry))) RotateEntry = nullptr;
+        }
+        // Once the bar is known its live entries are read each frame until the rotate one shows; only the first
+        // find goes through the slow search over every object.
+        if (!RotateEntry && RotateBar && Utils::IsObjectValid(RotateBar)) {
+            struct { TArray<UObject*> ReturnValue; } Live{};
+            Utils::CallFunction(RotateBar, STR("GetAllEntries"), &Live, true);
+            for (UObject* Each : Live.ReturnValue) {
+                if (Each && Utils::IsObjectValid(Each) && EntryLabel(Each) == STR("Rotate")) RotateEntry = Each;
+            }
+        }
+        if (!RotateEntry && (!RotateBar || !Utils::IsObjectValid(RotateBar)) && Now - LastRotateSearch > std::chrono::seconds(1)) {
+            LastRotateSearch = Now;
+            std::vector<UObject*> Entries;
+            UObjectGlobals::FindAllOf(STR("WBP_PalActionBarContent_C"), Entries);
+            int Found = 0;
+            for (UObject* Each : Entries) {
+                if (Each && !Each->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject)) &&
+                    EntryLabel(Each) == STR("Rotate")) {
+                    ++Found;
+                    if (IsLiveEntry(Each)) {
+                        RotateEntry = Each;
+                        RotateBar = BarOf(Each);
+                    }
                 }
             }
-            // A hover redraws the icon from the key before it is drawn over again, so the entry takes no hover.
-            // ESlateVisibility: Visible 0, HitTestInvisible 3.
-            if (Was != RotateEntry) {
-                std::uint8_t Shown = 0;
-                if (Was && Utils::IsObjectValid(Was)) Utils::CallFunction(Was, STR("SetVisibility"), &Shown, true);
-                Shown = 3;
-                if (RotateEntry) Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
-            }
+            DP_LOG(Verbose, "[Capture] rotate entries found: {} of {}, bar {}", Found, Entries.size(), RotateBar ? STR("known") : STR("unknown"));
+        }
+        // A hover redraws the icon from the key before it is drawn over again, so the entry takes no hover.
+        // ESlateVisibility: Visible 0, HitTestInvisible 3.
+        if (Was != RotateEntry) {
+            std::uint8_t Shown = 0;
+            if (Was && Utils::IsObjectValid(Was)) Utils::CallFunction(Was, STR("SetVisibility"), &Shown, true);
+            Shown = 3;
+            if (RotateEntry) Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
         }
         if (!RotateEntry || !Utils::IsObjectValid(RotateEntry)) return;
 
@@ -597,10 +661,16 @@ namespace DynPals {
         auto* BrushStruct = PalCore::FindObject<UStruct>(STR("/Script/SlateCore.SlateBrush"));
         FProperty* Resource = BrushStruct ? BrushStruct->GetPropertyByNameInChain(STR("ResourceObject")) : nullptr;
         UObject* Showing = nullptr;
+        FProperty* ImageSize = BrushStruct ? BrushStruct->GetPropertyByNameInChain(STR("ImageSize")) : nullptr;
         CallNamed(Icon, STR("GetIcon"), [](const auto&) {}, [&](const auto& At) {
-            if (auto* From = At(STR("ReturnValue")); From && Resource) Showing = *Resource->ContainerPtrToValuePtr<UObject*>(From);
+            auto* From = At(STR("ReturnValue"));
+            if (From && Resource) Showing = *Resource->ContainerPtrToValuePtr<UObject*>(From);
+            // The drag guide takes the key icon's size, which the bar's height is set by.
+            if (From && ImageSize && Showing != Texture && ImageSize->GetOffset_Internal() + ImageSize->GetSize() <= static_cast<int32_t>(RotateBrush.size()))
+                std::memcpy(RotateBrush.data() + ImageSize->GetOffset_Internal(), From + ImageSize->GetOffset_Internal(), ImageSize->GetSize());
         });
-        if (Showing == Texture) return;
+        // The bar can redraw the icon without changing what GetIcon reports, so a newly found entry is drawn over regardless.
+        if (Showing == Texture && Was == RotateEntry) return;
         CallNamed(Icon, STR("OverrideImage"), [&](const auto& At) {
             if (auto* Into = At(STR("OverrideBrush"))) std::memcpy(Into, RotateBrush.data(), RotateBrush.size());
         });
@@ -609,6 +679,11 @@ namespace DynPals {
     void UIManager::StopCapture() {
         StudioLights.clear();
         if (S && S->Window) S->Window->RemoveBarAction(Utils::WStringToString(kRotateAction));
+        if (RotateEntry && Utils::IsObjectValid(RotateEntry)) {
+            std::uint8_t Shown = 0;
+            Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
+        }
+        RotateEntry = nullptr;
         RestoreCaptureMaterials();
         for (const auto& [Part, Bits] : CaptureChannels) {
             if (!Part || !Utils::IsObjectValid(Part)) continue;
@@ -1091,14 +1166,20 @@ namespace DynPals {
         S->CaptureRow = Built(S->Prefs.AddLabel(""), "Label");
 
         Built(S->Prefs.AddHeader("Pal Camera"), "Header");
-        Built(S->Prefs.AddCheck("Backdrop behind the pal", Settings.bCameraBackdrop, [this](bool bOn) {
+        Built(S->Prefs.AddSwitch("Focus camera backdrop", Settings.bCameraBackdrop, [this](bool bOn) {
             SaveManager::Get().Settings.bCameraBackdrop = bOn;
             SaveManager::Get().SaveGlobal();
             if (CaptureWidget) {
                 StopCapture();
                 StartCapture();
             }
-        }), "Check").SetTooltip("Off shows the pal's surroundings behind it.");
+        }), "Switch").SetTooltip("Off shows the pal's surroundings behind it.");
+        const double Scale = std::clamp(Settings.CameraRenderScale, kMinRenderScale, kMaxRenderScale);
+        Built(S->Prefs.AddSlider("Render scale", Scale, kMinRenderScale, kMaxRenderScale, [this](double Value) {
+            SaveManager::Get().Settings.CameraRenderScale = Value;
+            // A drag sends many values; the capture is rebuilt once it settles.
+            RescaleAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        }), "Slider").SetTooltip("The pal's render size against the screen's; above 1 smooths its edges.");
     }
 
     void UIManager::StartKeyCapture(int Target) {
@@ -1505,6 +1586,12 @@ namespace DynPals {
             return;
         }
 
+        if (RescaleAt && std::chrono::steady_clock::now() >= *RescaleAt) {
+            RescaleAt.reset();
+            SaveManager::Get().SaveGlobal();
+            if (CaptureWidget) StopCapture();
+            if (SaveManager::Get().Settings.bFocusPal) StartCapture();
+        }
         if (CaptureWidget) {
             if (CapturedPal != TargetPal) {
                 StopCapture();

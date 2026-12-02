@@ -132,10 +132,12 @@ namespace DynPals {
         struct StudioLight { RC::Unreal::UObject* Light; double Back, Right, Up; };
         std::vector<StudioLight> StudioLights;
         RC::Unreal::UObject* RotateEntry = nullptr;
+        RC::Unreal::UObject* RotateBar = nullptr;
         std::vector<std::uint8_t> RotateBrush;
         RC::Unreal::UObject* RotateTexture = nullptr;
         std::chrono::steady_clock::time_point LastRotateCheck;
         std::chrono::steady_clock::time_point LastRotateSearch;
+        std::optional<std::chrono::steady_clock::time_point> RescaleAt;
         std::vector<std::pair<std::wstring, float>> SavedCVars;
         std::vector<std::pair<std::int32_t, RC::Unreal::UObject*>> CaptureMaterials;
         std::vector<std::pair<RC::Unreal::UObject*, std::uint8_t>> CaptureChannels;

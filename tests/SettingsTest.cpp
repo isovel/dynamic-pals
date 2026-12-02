@@ -151,3 +151,12 @@ TEST_CASE("the pal cam backdrop is on by default and read from the global settin
     PalCfg::LoadFromText(kFields, R"({"CameraBackdrop": false})", Read, Sink);
     CHECK_FALSE(Read.bCameraBackdrop);
 }
+
+TEST_CASE("the pal cam render scale defaults to 2x and is read from the global settings")
+{
+    CHECK(DynPalsSettings{}.CameraRenderScale == 2.0);
+    DynPalsSettings Read;
+    PalCfg::CollectingSink Sink;
+    PalCfg::LoadFromText(kFields, R"({"CameraRenderScale": 0.75})", Read, Sink);
+    CHECK(Read.CameraRenderScale == 0.75);
+}

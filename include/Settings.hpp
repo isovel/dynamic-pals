@@ -11,6 +11,7 @@ namespace DynPals {
     bool bRelativeCamera = true;
     bool bHideHUD = true;
     bool bCameraBackdrop = true;
+    double CameraRenderScale = 2.0;
     
     std::wstring MenuKey = L"N";
     std::wstring MenuModifier = L"LeftAlt"; 
@@ -51,6 +52,10 @@ namespace DynPals {
         .Field("CameraBackdrop", &DynPalsSettings::bCameraBackdrop)
             .Label("Pal camera backdrop")
             .Help("Draw a grid behind the focused pal; off shows its surroundings.")
+        .Field("CameraRenderScale", &DynPalsSettings::CameraRenderScale)
+            .Label("Pal camera render scale")
+            .Help("The focused pal's render size against the screen's; above 1 smooths its edges.")
+            .Range(0.5, 3.0)
         .Field("MenuKey", &DynPalsSettings::MenuKey)
             .Label("Menu key")
             .Help("Key names as Unreal spells them: N, F5, Gamepad_FaceButton_Top. None unbinds.")
