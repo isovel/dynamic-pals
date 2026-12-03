@@ -305,7 +305,7 @@ namespace DynPals {
             for (UObject* Each : Parts.ReturnValue) {
                 FProperty* Channels = Each ? Utils::GetProperty(Each, STR("LightingChannels"), true) : nullptr;
                 if (!Channels) continue;
-                CaptureChannels.emplace_back(Each, *Channels->ContainerPtrToValuePtr<std::uint8_t>(Each));
+                CaptureChannels.emplace_back(Utils::Held(Each), *Channels->ContainerPtrToValuePtr<std::uint8_t>(Each));
                 Utils::CallFunction(Each, STR("SetLightingChannels"), &StudioOnly, true);
             }
         }
@@ -342,12 +342,13 @@ namespace DynPals {
         if (!AddRotateAction()) DP_LOG(Warning, "[Capture] the rotate action row could not be added");
         else if (S->Window) S->Window->AddBarAction(Utils::WStringToString(kRotateAction));
         CapturedPal = TargetPal;
+        HeldPal = Utils::Held(TargetPal);
         CaptureSet = Set;
         PlaceCapture();
         // Effects such as wing blades face the main view; aim it along the capture, hidden behind the image.
         struct { UObject* ReturnValue; } Viewing{nullptr};
         Utils::CallFunction(CurrentPlayerController, STR("GetViewTarget"), &Viewing, true);
-        CaptureViewReturn = Viewing.ReturnValue;
+        CaptureViewReturn = Utils::Held(Viewing.ReturnValue);
         AimMainView(CaptureSet);
         if (SaveManager::Get().Settings.bCameraBackdrop) SetCaptureCVars(true);
         SwapCaptureMaterials(Set);
@@ -507,7 +508,7 @@ namespace DynPals {
 
     void UIManager::RestoreCaptureMaterials() {
         UObject* Mesh = nullptr;
-        if (CapturedPal && Utils::IsObjectValid(CapturedPal)) Utils::GetPropertyValue<UObject*>(CapturedPal, STR("Mesh"), Mesh, true);
+        if (UObject* Pal = HeldPal.Get()) Utils::GetPropertyValue<UObject*>(Pal, STR("Mesh"), Mesh, true);
         for (const auto& [Slot, Material] : CaptureMaterials) {
             if (!Mesh || !Material || !Utils::IsObjectValid(Material)) continue;
             struct { std::int32_t ElementIndex; UObject* Material; } Put{Slot, Material};
@@ -600,6 +601,9 @@ namespace DynPals {
 
     void UIManager::KeepRotateIcon() {
         const auto Now = std::chrono::steady_clock::now();
+        // The bar and its entries go with the menus that hold them, so both are read through their slots.
+        UObject* RotateEntry = HeldRotateEntry.Get();
+        UObject* RotateBar = HeldRotateBar.Get();
         UObject* const Was = RotateEntry;
         if (Now - LastRotateCheck >= std::chrono::milliseconds(250)) {
             LastRotateCheck = Now;
@@ -639,7 +643,9 @@ namespace DynPals {
             Shown = 3;
             if (RotateEntry) Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
         }
-        if (!RotateEntry || !Utils::IsObjectValid(RotateEntry)) return;
+        HeldRotateEntry = Utils::Held(RotateEntry);
+        HeldRotateBar = Utils::Held(RotateBar);
+        if (!RotateEntry) return;
 
         if (!RotateTexture || !Utils::IsObjectValid(RotateTexture)) {
             RotateTexture = static_cast<UObject*>(Utils::LoadAssetSafely(STR("/Game/Pal/Texture/UI/KeyGuide/mouse/T_MenuKeyGuide_MouseButtonLeft_RightLeft.T_MenuKeyGuide_MouseButtonLeft_RightLeft")));
@@ -679,25 +685,26 @@ namespace DynPals {
     void UIManager::StopCapture() {
         StudioLights.clear();
         if (S && S->Window) S->Window->RemoveBarAction(Utils::WStringToString(kRotateAction));
-        if (RotateEntry && Utils::IsObjectValid(RotateEntry)) {
+        if (UObject* RotateEntry = HeldRotateEntry.Get()) {
             std::uint8_t Shown = 0;
             Utils::CallFunction(RotateEntry, STR("SetVisibility"), &Shown, true);
         }
-        RotateEntry = nullptr;
+        HeldRotateEntry = {};
         RestoreCaptureMaterials();
-        for (const auto& [Part, Bits] : CaptureChannels) {
-            if (!Part || !Utils::IsObjectValid(Part)) continue;
+        for (const auto& [Held, Bits] : CaptureChannels) {
+            UObject* Part = Held.Get();
+            if (!Part) continue;
             struct { bool bChannel0; bool bChannel1; bool bChannel2; } Back{(Bits & 1) != 0, (Bits & 2) != 0, (Bits & 4) != 0};
             Utils::CallFunction(Part, STR("SetLightingChannels"), &Back, true);
         }
         CaptureChannels.clear();
         if (CaptureSet) {
-            UObject* Back = CaptureViewReturn && Utils::IsObjectValid(CaptureViewReturn) ? CaptureViewReturn : CurrentPlayerController;
+            UObject* Back = CaptureViewReturn.Get() ? CaptureViewReturn.Get() : CurrentPlayerController;
             AimMainView(Back);
             SetCaptureCVars(false);
         }
         CaptureSet = nullptr;
-        CaptureViewReturn = nullptr;
+        CaptureViewReturn = {};
         if (CaptureWidget && Utils::IsObjectValid(CaptureWidget)) {
             Utils::CallFunction(CaptureWidget, STR("Finalize"), nullptr, true);
             Utils::CallFunction(CaptureWidget, STR("RemoveFromParent"), nullptr, true);
@@ -705,6 +712,7 @@ namespace DynPals {
         CaptureWidget = nullptr;
         CaptureComponent = nullptr;
         CapturedPal = nullptr;
+        HeldPal = {};
     }
 
     void UIManager::PlaceCapture() {

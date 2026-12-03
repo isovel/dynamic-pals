@@ -6,6 +6,7 @@
 #include <Windows.h>
 #include "DataTypes.hpp"
 #include <Unreal/UObjectGlobals.hpp>
+#include <Unreal/UObjectArray.hpp>
 #include <Unreal/Core/Containers/Array.hpp>
 #include <Unreal/CoreUObject/UObject/Class.hpp>
 #include <Unreal/CoreUObject/UObject/UnrealType.hpp> 
@@ -103,6 +104,22 @@ namespace DynPals::Utils {
         if (flags & (0x00008000 | 0x00010000 | 0x08000000)) return false;
         return true;
     }
+
+    // An object kept across frames, checked through its object array slot: a freed one reads as gone without its
+    // memory being touched, which IsObjectValid cannot promise.
+    struct Held {
+        UObject* Object = nullptr;
+        int32_t Index = -1;
+
+        Held() = default;
+        Held(UObject* From) : Object(From), Index(From ? From->GetInternalIndex() : -1) {}
+
+        UObject* Get() const {
+            if (!Object) return nullptr;
+            RC::Unreal::FUObjectItem* const Item = RC::Unreal::FUObjectArray::IndexToObject(Index);
+            return Item && Item->GetUObject() == Object && RC::Unreal::UObjectArray::IsValid(Item, false) ? Object : nullptr;
+        }
+    };
 
     inline bool IsObjectTracked(UObject* TargetObj) {
         return IsObjectValid(TargetObj); 
